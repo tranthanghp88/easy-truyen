@@ -1,0 +1,2 @@
+import {Link,NavLink} from "react-router-dom";
+export function Header(){return <header className="topbar"><Link className="brand" to="/"><span>V</span> Văn phòng đọc</Link><nav><NavLink to="/">Thư viện</NavLink><a href="/#updated">Mới cập nhật</a></nav><div className="header-actions"><button className="icon-button" aria-label="Đổi giao diện">☾</button><div className="avatar">TP</div></div></header>}
