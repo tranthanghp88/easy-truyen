@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0.0",
+  "book": {
+    "id": "stars",
+    "slug": "nguoi-giu-nhung-vi-sao",
+    "title": "Người giữ những vì sao",
+    "author": "Hà Lam",
+    "description": "Một hành trình dài qua những thành phố và bầu trời không tên.",
+    "cover": "typographic",
+    "status": "ongoing",
+    "totalChapters": 5,
+    "tags": [
+      "Truyện dài"
+    ],
+    "updatedAt": "2026-08-17T09:00:00Z",
+    "hasAudio": true,
+    "color": "blue"
+  },
+  "catalogChunkSize": 500,
+  "contentChunkSize": 50
+}

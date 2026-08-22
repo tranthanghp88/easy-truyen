@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0.0",
+  "book": {
+    "id": "porch",
+    "slug": "duoi-hien-nha-cu",
+    "title": "Dưới hiên nhà cũ",
+    "author": "Lê Minh",
+    "description": "Những ký ức nhỏ bé trong căn nhà đã đi qua nhiều mùa.",
+    "cover": "typographic",
+    "status": "completed",
+    "totalChapters": 5,
+    "tags": [
+      "Gia đình"
+    ],
+    "updatedAt": "2026-07-02T09:00:00Z",
+    "hasAudio": false,
+    "color": "sand"
+  },
+  "catalogChunkSize": 500,
+  "contentChunkSize": 50
+}

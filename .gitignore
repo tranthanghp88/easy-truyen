@@ -41,3 +41,6 @@ yarn-error.log*
 /.playwright-cli/
 /output/
 *.tsbuildinfo
+/public/novels/sieu-pham-5000-chuong/
+/test-results/
+/playwright-report/

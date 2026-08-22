@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.0.0",
+  "chunkNumber": 1,
+  "chapters": {
+    "1": [
+      "Đoạn văn đầu tiên của chương một truyện a01.",
+      "Đoạn văn thứ hai của chương một truyện a01."
+    ],
+    "2": [
+      "Đoạn văn duy nhất của chương hai."
+    ],
+    "3": [
+      "Chương ba bắt đầu tại đây.",
+      "Và kết thúc tại đây."
+    ]
+  }
+}

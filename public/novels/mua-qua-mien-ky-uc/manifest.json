@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "1.0.0",
+  "book": {
+    "id": "rain",
+    "slug": "mua-qua-mien-ky-uc",
+    "title": "Mưa qua miền ký ức",
+    "author": "An Nhiên",
+    "description": "Có những cơn mưa đi qua chỉ để lại mùi đất ẩm. Cũng có những cơn mưa khiến người ta nhớ lại cả một thời tuổi trẻ — những điều đã nói, và cả những điều mãi mãi chưa kịp nói.",
+    "cover": "typographic",
+    "status": "ongoing",
+    "totalChapters": 5,
+    "tags": [
+      "Tiểu thuyết",
+      "Tình cảm"
+    ],
+    "updatedAt": "2026-08-18T08:00:00Z",
+    "hasAudio": true,
+    "color": "coral"
+  },
+  "catalogChunkSize": 500,
+  "contentChunkSize": 50
+}

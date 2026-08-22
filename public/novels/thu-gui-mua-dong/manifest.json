@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0.0",
+  "book": {
+    "id": "winter",
+    "slug": "thu-gui-mua-dong",
+    "title": "Thư gửi mùa đông",
+    "author": "Mai Chi",
+    "description": "Những lá thư chưa gửi nối hai người ở hai đầu mùa đông.",
+    "cover": "typographic",
+    "status": "ongoing",
+    "totalChapters": 5,
+    "tags": [
+      "Lãng mạn"
+    ],
+    "updatedAt": "2026-08-18T04:00:00Z",
+    "hasAudio": true,
+    "color": "clay"
+  },
+  "catalogChunkSize": 500,
+  "contentChunkSize": 50
+}

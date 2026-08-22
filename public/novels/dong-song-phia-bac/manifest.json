@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0.0",
+  "book": {
+    "id": "river",
+    "slug": "dong-song-phia-bac",
+    "title": "Dòng sông phía Bắc",
+    "author": "Nguyên Khang",
+    "description": "Một dòng sông, ba thế hệ và những mùa lũ trở về.",
+    "cover": "typographic",
+    "status": "completed",
+    "totalChapters": 5,
+    "tags": [
+      "Văn học"
+    ],
+    "updatedAt": "2026-06-12T06:00:00Z",
+    "hasAudio": false,
+    "color": "forest"
+  },
+  "catalogChunkSize": 500,
+  "contentChunkSize": 50
+}

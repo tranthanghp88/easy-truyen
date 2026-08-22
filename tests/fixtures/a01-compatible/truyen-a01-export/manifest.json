@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "1.0.0",
+  "book": {
+    "id": "a01-import",
+    "slug": "truyen-a01-export",
+    "title": "Truyện Xuất Từ a01",
+    "author": "Tác Giả a01",
+    "description": "Truyện xuất từ a01 để test độ tương thích.",
+    "cover": "typographic",
+    "status": "completed",
+    "totalChapters": 3,
+    "tags": ["A01", "Test"],
+    "updatedAt": "2026-08-21T18:00:00Z",
+    "hasAudio": true,
+    "color": "blue"
+  },
+  "catalogChunkSize": 500,
+  "contentChunkSize": 50
+}

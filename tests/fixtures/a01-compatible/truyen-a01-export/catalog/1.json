@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0.0",
+  "chunkNumber": 1,
+  "chapters": [
+    {
+      "id": "a01-uuid-109",
+      "bookId": "a01-import",
+      "number": 1,
+      "slug": "chuong-1",
+      "title": "Chương Một: Gặp Gỡ",
+      "audio": {
+        "src": "/audio/a01-import/1.mp3",
+        "duration": 340.5
+      }
+    },
+    {
+      "id": "a01-uuid-402",
+      "bookId": "a01-import",
+      "number": 2,
+      "slug": "chuong-2",
+      "title": "Chương Hai: Thử Thách"
+    },
+    {
+      "id": "a01-uuid-773",
+      "bookId": "a01-import",
+      "number": 3,
+      "slug": "chuong-3",
+      "title": "Chương Ba: Kết Thúc",
+      "audio": {
+        "src": "/audio/a01-import/3.mp3",
+        "duration": 482.0
+      }
+    }
+  ]
+}

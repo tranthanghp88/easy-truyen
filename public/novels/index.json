@@ -1,0 +1,102 @@
+{
+  "schemaVersion": "1.0.0",
+  "books": [
+    {
+      "id": "rain",
+      "slug": "mua-qua-mien-ky-uc",
+      "title": "Mưa qua miền ký ức",
+      "author": "An Nhiên",
+      "description": "Có những cơn mưa đi qua chỉ để lại mùi đất ẩm. Cũng có những cơn mưa khiến người ta nhớ lại cả một thời tuổi trẻ — những điều đã nói, và cả những điều mãi mãi chưa kịp nói.",
+      "cover": "typographic",
+      "status": "ongoing",
+      "totalChapters": 5,
+      "tags": [
+        "Tiểu thuyết",
+        "Tình cảm"
+      ],
+      "updatedAt": "2026-08-18T08:00:00Z",
+      "hasAudio": true,
+      "color": "coral"
+    },
+    {
+      "id": "stars",
+      "slug": "nguoi-giu-nhung-vi-sao",
+      "title": "Người giữ những vì sao",
+      "author": "Hà Lam",
+      "description": "Một hành trình dài qua những thành phố và bầu trời không tên.",
+      "cover": "typographic",
+      "status": "ongoing",
+      "totalChapters": 5,
+      "tags": [
+        "Truyện dài"
+      ],
+      "updatedAt": "2026-08-17T09:00:00Z",
+      "hasAudio": true,
+      "color": "blue"
+    },
+    {
+      "id": "porch",
+      "slug": "duoi-hien-nha-cu",
+      "title": "Dưới hiên nhà cũ",
+      "author": "Lê Minh",
+      "description": "Những ký ức nhỏ bé trong căn nhà đã đi qua nhiều mùa.",
+      "cover": "typographic",
+      "status": "completed",
+      "totalChapters": 5,
+      "tags": [
+        "Gia đình"
+      ],
+      "updatedAt": "2026-07-02T09:00:00Z",
+      "hasAudio": false,
+      "color": "sand"
+    },
+    {
+      "id": "city",
+      "slug": "thanh-pho-khong-ngu",
+      "title": "Thành phố không ngủ",
+      "author": "Vũ Hạ",
+      "description": "Các số phận tình cờ gặp nhau giữa một thành phố luôn sáng đèn.",
+      "cover": "typographic",
+      "status": "ongoing",
+      "totalChapters": 5,
+      "tags": [
+        "Đô thị"
+      ],
+      "updatedAt": "2026-08-18T06:00:00Z",
+      "hasAudio": true,
+      "color": "ink"
+    },
+    {
+      "id": "river",
+      "slug": "dong-song-phia-bac",
+      "title": "Dòng sông phía Bắc",
+      "author": "Nguyên Khang",
+      "description": "Một dòng sông, ba thế hệ và những mùa lũ trở về.",
+      "cover": "typographic",
+      "status": "completed",
+      "totalChapters": 5,
+      "tags": [
+        "Văn học"
+      ],
+      "updatedAt": "2026-06-12T06:00:00Z",
+      "hasAudio": false,
+      "color": "forest"
+    },
+    {
+      "id": "winter",
+      "slug": "thu-gui-mua-dong",
+      "title": "Thư gửi mùa đông",
+      "author": "Mai Chi",
+      "description": "Những lá thư chưa gửi nối hai người ở hai đầu mùa đông.",
+      "cover": "typographic",
+      "status": "ongoing",
+      "totalChapters": 5,
+      "tags": [
+        "Lãng mạn"
+      ],
+      "updatedAt": "2026-08-18T04:00:00Z",
+      "hasAudio": true,
+      "color": "clay"
+    }
+  ]
+}

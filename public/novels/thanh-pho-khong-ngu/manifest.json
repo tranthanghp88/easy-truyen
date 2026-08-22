@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0.0",
+  "book": {
+    "id": "city",
+    "slug": "thanh-pho-khong-ngu",
+    "title": "Thành phố không ngủ",
+    "author": "Vũ Hạ",
+    "description": "Các số phận tình cờ gặp nhau giữa một thành phố luôn sáng đèn.",
+    "cover": "typographic",
+    "status": "ongoing",
+    "totalChapters": 5,
+    "tags": [
+      "Đô thị"
+    ],
+    "updatedAt": "2026-08-18T06:00:00Z",
+    "hasAudio": true,
+    "color": "ink"
+  },
+  "catalogChunkSize": 500,
+  "contentChunkSize": 50
+}
