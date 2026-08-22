@@ -44,3 +44,4 @@ yarn-error.log*
 /public/novels/sieu-pham-5000-chuong/
 /test-results/
 /playwright-report/
+/artifacts/

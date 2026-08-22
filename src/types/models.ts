@@ -1,5 +1,5 @@
 export type BookStatus = "ongoing" | "completed";
-export type ReaderTheme = "light" | "warm" | "dark";
+export type ReaderTheme = "light" | "warm" | "dark" | "midnight";
 
 export interface AudioMetadata { src?: string; duration: number }
 
@@ -52,6 +52,16 @@ export interface ReadingProgress {
   updatedAt: string;
 }
 
+export interface ReadingProgressV2 {
+  bookId: string;
+  chapterNumber: number;
+  paragraphIndex?: number;
+  paragraphOffset?: number;
+  paragraphFingerprint?: string;
+  progressPercent: number;
+  updatedAt: string;
+}
+
 export interface AudioProgress {
   bookId: string;
   chapterNumber: number;
@@ -71,6 +81,63 @@ export interface ReaderSettings {
 export interface PlayerSettings {
   playbackRate: number;
   autoNext: boolean;
+}
+
+export interface Bookmark {
+  id: string;
+  bookId: string;
+  chapterNumber: number;
+  paragraphIndex: number;
+  note?: string;
+  createdAt: string;
+}
+
+export interface HistoryEntry {
+  bookId: string;
+  bookTitle: string;
+  bookCover: string;
+  bookAuthor: string;
+  chapterNumber: number;
+  progressPercent: number;
+  visitedAt: string;
+}
+
+export interface ChapterStatus {
+  status: "reading" | "completed";
+  updatedAt: string;
+}
+
+export type ChapterStatusMap = Record<string, Record<number, ChapterStatus>>;
+
+export interface ThemeTokens {
+  appBg: string;
+  surface: string;
+  surfaceElevated: string;
+  textPrimary: string;
+  textSecondary: string;
+  border: string;
+  accent: string;
+  accentHover: string;
+
+  readerBg: string;
+  readerText: string;
+  readerMuted: string;
+  readerSelection: string;
+
+  headerBg: string;
+  drawerBg: string;
+  cardBg: string;
+
+  shadow: string;
+  radius: string;
+}
+
+export interface ReaderThemeDefinition {
+  id: string;
+  name: string;
+  mode: "light" | "dark";
+  tokens: ThemeTokens;
+  entitlement?: string;
 }
 
 export interface NovelRepository {

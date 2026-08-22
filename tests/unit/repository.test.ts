@@ -335,6 +335,7 @@ test("LocalStorage Validators - reading progress validation", () => {
     assert.equal(reading.progressPercent, 42.5);
 
     // 2. Invalid data - NaN chapter
+    store = {};
     store["novel-reader:reading-progress:v1"] = JSON.stringify({
       "rain": {
         bookId: "rain",
@@ -347,6 +348,7 @@ test("LocalStorage Validators - reading progress validation", () => {
     assert.equal(readingInvalid, undefined); // should be filtered out!
 
     // 3. Invalid progress percent > 100
+    store = {};
     store["novel-reader:reading-progress:v1"] = JSON.stringify({
       "rain": {
         bookId: "rain",
@@ -359,6 +361,7 @@ test("LocalStorage Validators - reading progress validation", () => {
     assert.equal(readingPercentInvalid, undefined);
 
     // 4. Mismatching map key
+    store = {};
     store["novel-reader:reading-progress:v1"] = JSON.stringify({
       "wrong-key": {
         bookId: "rain",

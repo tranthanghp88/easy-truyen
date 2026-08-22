@@ -3,7 +3,9 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { AudioPlayer } from "../components/AudioPlayer";
 import { ChapterDrawer } from "../components/ChapterDrawer";
 import { useBook, useChapter, useAdjacentChapters } from "../hooks/useNovelData";
+import { useReadingPosition } from "../hooks/useReadingPosition";
 import { progressStorage } from "../services/storage";
+import { applyTheme } from "../themes/registry";
 import type { ReaderSettings } from "../types/models";
 
 export function ReaderPage() {
@@ -43,83 +45,101 @@ export function ReaderPage() {
     setDrawer(false);
   }, [book, navigate, searchParams]);
 
-  // Restore scroll progress
+  const { forceSave } = useReadingPosition({
+    book,
+    chapter,
+    restoringRef,
+    setProgressPercent
+  });
+
+  const goWithComplete = useCallback((nextNumber: number) => {
+    if (!book) return;
+    // Mark current chapter completed when moving to next chapter explicitly
+    if (chapter) {
+      progressStorage.saveChapterStatus(book.id, chapter.number, "completed");
+    }
+    forceSave();
+    go(nextNumber);
+  }, [book, chapter, forceSave, go]);
+
+  const goWithoutComplete = useCallback((nextNumber: number) => {
+    forceSave();
+    go(nextNumber);
+  }, [forceSave, go]);
+
+  // Keyboard navigation shortcuts
   useEffect(() => {
     if (!book || !chapter) return;
 
-    const saved = progressStorage.getReading(book.id);
-    restoringRef.current = true;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
 
-    let active = true;
+      const target = e.target as HTMLElement;
+      if (
+        (target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable ||
+            target.getAttribute("type") === "range")) ||
+        document.querySelector(".chapter-drawer") ||
+        document.querySelector(".audio-sheet") ||
+        document.querySelector(".reader-settings-panel")
+      ) {
+        return;
+      }
 
-    // Wait 2 requestAnimationFrame cycles for the browser rendering and styles to stabilize
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (!active) return;
+      const hasModifiers = e.ctrlKey || e.metaKey || e.shiftKey;
 
-        if (saved && saved.chapterNumber === chapter.number) {
-          const max = document.documentElement.scrollHeight - window.innerHeight;
-          if (max > 0) {
-            window.scrollTo(0, max * (saved.progressPercent / 100));
-          }
-          setProgressPercent(saved.progressPercent);
-        } else {
-          window.scrollTo(0, 0);
-          setProgressPercent(0);
-          progressStorage.saveReading({
-            bookId: book.id,
-            chapterNumber: chapter.number,
-            progressPercent: 0,
-            updatedAt: new Date().toISOString()
-          });
+      if (e.key === "b" || e.key === "B") {
+        if (hasModifiers || e.altKey) return;
+        e.preventDefault();
+        const currentSaved = progressStorage.getReading(book.id);
+        const pIndex = currentSaved?.paragraphIndex ?? 0;
+        progressStorage.addBookmark({
+          id: crypto.randomUUID(),
+          bookId: book.id,
+          chapterNumber: chapter.number,
+          paragraphIndex: pIndex,
+          createdAt: new Date().toISOString()
+        });
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new Event("novel-bookmarks-update"));
         }
+        alert(`Đã lưu dấu trang tại đoạn văn ${pIndex + 1}!`);
+      }
 
-        // Give 100ms buffer for mobile viewport layout & web font rendering engine
-        setTimeout(() => {
-          if (active) {
-            restoringRef.current = false;
-          }
-        }, 100);
-      });
-    });
-
-    return () => {
-      active = false;
-    };
-  }, [book, chapter]);
-
-  // Scroll listener to save progress
-  useEffect(() => {
-    if (!book || !chapter) return;
-    let queued = false;
-
-    const save = () => {
-      queued = false;
-      if (restoringRef.current) return;
-
-      const max = document.documentElement.scrollHeight - window.innerHeight;
-      const percent = max > 0 ? Math.min(100, window.scrollY / max * 100) : 0;
-
-      setProgressPercent(percent);
-
-      progressStorage.saveReading({
-        bookId: book.id,
-        chapterNumber: chapter.number,
-        progressPercent: percent,
-        updatedAt: new Date().toISOString()
-      });
-    };
-
-    const onScroll = () => {
-      if (!queued) {
-        queued = true;
-        requestAnimationFrame(save);
+      if (e.altKey) {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          if (prev) goWithoutComplete(prev.number);
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          if (next) goWithComplete(next.number);
+        }
       }
     };
 
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, [book, chapter]);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [book, chapter, prev, next, goWithComplete, goWithoutComplete]);
+
+  // Apply and synchronize theme preference
+  useEffect(() => {
+    applyTheme(settings.theme);
+    progressStorage.saveThemeId(settings.theme);
+  }, [settings.theme]);
+
+  useEffect(() => {
+    const syncTheme = () => {
+      const themeId = progressStorage.getThemeId();
+      if (themeId !== settings.theme) {
+        setSettings(prev => ({ ...prev, theme: themeId as ReaderSettings["theme"] }));
+      }
+    };
+    window.addEventListener("novel-theme", syncTheme);
+    return () => window.removeEventListener("novel-theme", syncTheme);
+  }, [settings.theme]);
 
   const updateSettings = (nextSetting: Partial<ReaderSettings>) => {
     const value = { ...settings, ...nextSetting };
@@ -200,6 +220,27 @@ export function ReaderPage() {
           <strong>Chương {number} · {chapter.title}</strong>
         </div>
         <div className="reader-tools">
+          <button
+            onClick={() => {
+              const currentSaved = progressStorage.getReading(book.id);
+              const pIndex = currentSaved?.paragraphIndex ?? 0;
+              progressStorage.addBookmark({
+                id: crypto.randomUUID(),
+                bookId: book.id,
+                chapterNumber: chapter.number,
+                paragraphIndex: pIndex,
+                createdAt: new Date().toISOString()
+              });
+              if (typeof window !== "undefined") {
+                window.dispatchEvent(new Event("novel-bookmarks-update"));
+              }
+              alert(`Đã lưu dấu trang tại đoạn văn ${pIndex + 1}!`);
+            }}
+            aria-label="Đánh dấu trang"
+            style={{ fontWeight: "bold" }}
+          >
+            🔖 <span className="mobile-hide">Đánh dấu</span>
+          </button>
           <button onClick={() => setDrawer(true)} aria-label="Mở mục lục">
             ☷ <span>Mục lục</span>
           </button>
@@ -236,9 +277,9 @@ export function ReaderPage() {
         <div className="story-text">
           {chapter.content.map((p, i) =>
             i === 4 ? (
-              <blockquote key={i}>{p}</blockquote>
+              <blockquote key={i} data-paragraph-index={i}>{p}</blockquote>
             ) : (
-              <p className={i === 0 ? "dropcap" : ""} key={i}>
+              <p className={i === 0 ? "dropcap" : ""} key={i} data-paragraph-index={i}>
                 {p}
               </p>
             )
@@ -250,11 +291,11 @@ export function ReaderPage() {
           <h2>{chapter.title}</h2>
           <p>Tiến độ đọc đã được lưu tự động.</p>
           <div className="end-actions">
-            <button disabled={!prev} onClick={() => prev && go(prev.number)}>
+            <button disabled={!prev} onClick={() => prev && goWithoutComplete(prev.number)}>
               ← <span>Chương trước</span>
             </button>
             <button onClick={() => setDrawer(true)}>☷ <span>Mục lục</span></button>
-            <button disabled={!next} onClick={() => next && go(next.number)}>
+            <button disabled={!next} onClick={() => next && goWithComplete(next.number)}>
               <span>Chương sau</span> →
             </button>
           </div>
@@ -282,8 +323,8 @@ export function ReaderPage() {
           bottom: 0,
           left: 0,
           right: 0,
-          background: "#7f1d1d",
-          color: "#fecaca",
+          background: "var(--danger-bg)",
+          color: "var(--danger-text)",
           padding: "15px 20px",
           display: "flex",
           justifyContent: "space-between",
@@ -311,11 +352,11 @@ export function ReaderPage() {
       )}
 
       <div className="mobile-chapter-nav">
-        <button disabled={!prev} onClick={() => prev && go(prev.number)}>
+        <button disabled={!prev} onClick={() => prev && goWithoutComplete(prev.number)}>
           ←
         </button>
         <button onClick={() => setDrawer(true)}>Chương {number}⌄</button>
-        <button disabled={!next} onClick={() => next && go(next.number)}>
+        <button disabled={!next} onClick={() => next && goWithComplete(next.number)}>
           →
         </button>
       </div>
@@ -333,14 +374,14 @@ function ReaderSettingsPanel({ settings, update }: ReaderSettingsPanelProps) {
     <div className="reader-settings-panel">
       <span>GIAO DIỆN ĐỌC</span>
       <div className="theme-options">
-        {(["light", "warm", "dark"] as const).map(theme => (
+        {(["light", "warm", "dark", "midnight"] as const).map(theme => (
           <button
             className={settings.theme === theme ? "active" : ""}
             onClick={() => update({ theme })}
             key={theme}
           >
             <i className={`${theme}-swatch`} />
-            {theme === "warm" ? "Warm" : theme[0].toUpperCase() + theme.slice(1)}
+            {theme === "warm" ? "Warm" : theme === "midnight" ? "Midnight" : theme[0].toUpperCase() + theme.slice(1)}
           </button>
         ))}
       </div>

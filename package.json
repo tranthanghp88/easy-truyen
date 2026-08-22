@@ -12,8 +12,9 @@
     "lint": "eslint src",
     "generate:fixtures": "node scripts/generate-fixture.cjs",
     "test": "npm run test:unit",
-    "test:unit": "npx tsx --test tests/unit/repository.test.ts",
-    "test:e2e": "playwright test"
+    "test:unit": "tsx --test tests/unit/repository.test.ts tests/unit/storage.test.ts tests/unit/theme.test.ts",
+    "test:e2e": "playwright test",
+    "qa:screenshots": "node scripts/take-screenshots.js"
   },
   "dependencies": {
     "react": "19.2.6",

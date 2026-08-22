@@ -82,6 +82,37 @@ export function BookDetailPage() {
                 </Link>
               </div>
             )}
+            {(() => {
+              const bookmarks = progressStorage.getBookmarks(book.id);
+              if (bookmarks.length === 0) return null;
+              return (
+                <div className="resume-card" style={{ gridColumn: "1 / -1", border: "1px dashed var(--border)" }}>
+                  <span>DẤU TRANG ĐÃ LƯU ({bookmarks.length})</span>
+                  <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginTop: "12px" }}>
+                    {bookmarks.map(b => (
+                      <Link
+                        key={b.id}
+                        to={`/truyen/${book.slug}/chuong-${b.chapterNumber}`}
+                        onClick={() => {
+                          progressStorage.saveReading({
+                            bookId: b.bookId,
+                            chapterNumber: b.chapterNumber,
+                            paragraphIndex: b.paragraphIndex,
+                            paragraphOffset: 0,
+                            progressPercent: 0,
+                            updatedAt: new Date().toISOString()
+                          });
+                        }}
+                        className="ghost-button"
+                        style={{ fontSize: "11px", height: "34px", padding: "0 10px", textTransform: "none", borderRadius: "3px" }}
+                      >
+                        🔖 Ch. {b.chapterNumber} (Đoạn {b.paragraphIndex + 1})
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       </section>
@@ -146,25 +177,37 @@ export function BookDetailPage() {
           <div style={{ textAlign: "center", padding: "40px", color: "var(--muted)" }}>Không tìm thấy chương nào phù hợp.</div>
         ) : (
           <div className="chapter-list">
-            {shown.map(c => (
-              <Link
-                to={`/truyen/${book.slug}/chuong-${c.number}`}
-                className={`chapter-row ${c.number < readChapter ? "read" : ""} ${c.number === readChapter ? "current" : ""}`}
-                key={c.id}
-              >
-                <span className="chapter-number">{c.number}</span>
-                <div>
-                  <strong>{c.title}</strong>
-                  <p>{c.number === readChapter ? "Vị trí đọc hiện tại" : c.number < readChapter ? "Đã đọc" : "Chưa đọc"}</p>
-                </div>
-                <div className="chapter-states">
-                  {c.number <= readChapter && <span className="read-state">✓ Đã đọc</span>}
-                  {c.number === audioChapter && <span className="listening-state">▷ Đang nghe</span>}
-                </div>
-                <span className="chapter-duration">{c.audio ? "Có audio" : "Chỉ đọc"}</span>
-                <b>→</b>
-              </Link>
-            ))}
+            {shown.map(c => {
+              const status = progressStorage.getChapterStatus(book.id, c.number);
+              return (
+                <Link
+                  to={`/truyen/${book.slug}/chuong-${c.number}`}
+                  className={`chapter-row ${status === "completed" ? "read" : ""} ${c.number === readChapter ? "current" : ""}`}
+                  key={c.id}
+                >
+                  <span className="chapter-number">{c.number}</span>
+                  <div>
+                    <strong>{c.title}</strong>
+                    <p>
+                      {c.number === readChapter
+                        ? "Vị trí đọc hiện tại"
+                        : status === "completed"
+                        ? "Đã đọc xong"
+                        : status === "reading"
+                        ? "Đang đọc dở"
+                        : "Chưa đọc"}
+                    </p>
+                  </div>
+                  <div className="chapter-states">
+                    {status === "completed" && <span className="read-state">✓ Đã đọc</span>}
+                    {status === "reading" && <span className="heard-state">◴ Đang đọc</span>}
+                    {c.number === audioChapter && <span className="listening-state">▷ Đang nghe</span>}
+                  </div>
+                  <span className="chapter-duration">{c.audio ? "Có audio" : "Chỉ đọc"}</span>
+                  <b>→</b>
+                </Link>
+              );
+            })}
           </div>
         )}
 
