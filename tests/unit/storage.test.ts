@@ -219,3 +219,31 @@ test("Theme preference migration and whitelist", () => {
   mockLocalStorage.setItem("novel-reader:theme:v1", JSON.stringify({ themeId: "neon-purple" }));
   assert.equal(progressStorage.getThemeId(), "light");
 });
+
+test("Device speech progress is stored independently by paragraph", () => {
+  mockLocalStorage.clear();
+  const saved = progressStorage.saveSpeech({
+    bookId: "bookA",
+    chapterNumber: 12,
+    paragraphIndex: 7,
+    paragraphCount: 40,
+    playbackRate: 1.25,
+    autoNext: true,
+    voiceURI: "vi-test",
+    updatedAt: "2026-08-23T14:00:00Z"
+  });
+
+  assert.equal(saved, true);
+  assert.deepEqual(progressStorage.getSpeech("bookA"), {
+    bookId: "bookA",
+    chapterNumber: 12,
+    paragraphIndex: 7,
+    paragraphCount: 40,
+    playbackRate: 1.25,
+    autoNext: true,
+    voiceURI: "vi-test",
+    updatedAt: "2026-08-23T14:00:00Z"
+  });
+  assert.equal(progressStorage.getAudio("bookA"), undefined);
+  assert.equal(progressStorage.getReading("bookA"), undefined);
+});

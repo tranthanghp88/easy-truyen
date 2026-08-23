@@ -18,7 +18,7 @@ function renderRecoveryScreen(error: unknown) {
   const sanitized = sanitizeError(errorObj, isDev);
   const errorMsg = sanitized.message;
 
-  const appVersion = import.meta.env.VITE_APP_VERSION || "0.4.0";
+  const appVersion = import.meta.env.VITE_APP_VERSION || "0.5.0";
   const buildTime = import.meta.env.VITE_BUILD_TIME || "unknown";
   const commitHash = import.meta.env.VITE_COMMIT_HASH || "unknown";
 

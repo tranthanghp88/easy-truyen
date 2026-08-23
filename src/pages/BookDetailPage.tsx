@@ -37,6 +37,7 @@ export function BookDetailPage() {
 
   const reading = progressStorage.getReading(book.id);
   const audio = progressStorage.getAudio(book.id);
+  const speech = progressStorage.getSpeech(book.id);
   const readChapter = reading?.chapterNumber ?? 1;
   const audioChapter = audio?.chapterNumber ?? firstAudioChapter ?? 1;
 
@@ -99,6 +100,14 @@ export function BookDetailPage() {
                 </Link>
               </div>
             )}
+            <div className="resume-card listening">
+              <span>GIỌNG ĐỌC THIẾT BỊ</span>
+              <h3>Chương {speech?.chapterNumber ?? readChapter}</h3>
+              <p>{speech ? `Đoạn ${speech.paragraphIndex + 1}/${speech.paragraphCount} · ${speech.playbackRate}×` : "Chưa bắt đầu"}</p>
+              <Link className="ghost-button" to={`/truyen/${book.slug}/chuong-${speech?.chapterNumber ?? readChapter}?speech=1`}>
+                ◖))) {speech ? "Tiếp tục nghe" : "Bắt đầu nghe"}
+              </Link>
+            </div>
             {(() => {
               const bookmarks = progressStorage.getBookmarks(book.id);
               if (bookmarks.length === 0) return null;
@@ -218,7 +227,8 @@ export function BookDetailPage() {
                   <div className="chapter-states">
                     {status === "completed" && <span className="read-state">✓ Đã đọc</span>}
                     {status === "reading" && <span className="heard-state">◴ Đang đọc</span>}
-                    {c.number === audioChapter && <span className="listening-state">▷ Đang nghe</span>}
+                    {c.number === audioChapter && book.hasAudio && <span className="listening-state">▷ Audio</span>}
+                    {c.number === speech?.chapterNumber && <span className="listening-state">◖))) Giọng thiết bị</span>}
                   </div>
                   <span className="chapter-duration">{c.audio ? "Có audio" : "Chỉ đọc"}</span>
                   <b>→</b>

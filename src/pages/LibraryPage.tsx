@@ -238,6 +238,7 @@ function ContinueSection({ book, progress }: { book: Book; progress?: ReadingPro
     currentTime: 0,
     duration: 1122
   };
+  const speech = progressStorage.getSpeech(book.id);
   return (
     <section className="continue-section">
       <div className="section-heading">
@@ -261,13 +262,8 @@ function ContinueSection({ book, progress }: { book: Book; progress?: ReadingPro
             </div>
             <div>
               <span>NGHE ĐẾN</span>
-              <strong>Chương {audio.chapterNumber}</strong>
-              <small>
-                {Math.floor(audio.currentTime / 60)}:
-                {String(Math.floor(audio.currentTime % 60)).padStart(2, "0")} /{" "}
-                {Math.floor(audio.duration / 60)}:
-                {String(Math.floor(audio.duration % 60)).padStart(2, "0")}
-              </small>
+              <strong>Chương {speech?.chapterNumber ?? audio.chapterNumber}</strong>
+              <small>{speech ? `Giọng thiết bị · đoạn ${speech.paragraphIndex + 1}/${speech.paragraphCount}` : `${Math.floor(audio.currentTime / 60)}:${String(Math.floor(audio.currentTime % 60)).padStart(2, "0")} / ${Math.floor(audio.duration / 60)}:${String(Math.floor(audio.duration % 60)).padStart(2, "0")}`}</small>
             </div>
           </div>
           <div className="button-row">
@@ -277,7 +273,14 @@ function ContinueSection({ book, progress }: { book: Book; progress?: ReadingPro
             >
               Đọc tiếp <span>→</span>
             </Link>
-            {book.hasAudio && (
+            {speech ? (
+              <Link
+                className="ghost-button"
+                to={`/truyen/${book.slug}/chuong-${speech.chapterNumber}?speech=1`}
+              >
+                ◖))) Tiếp tục nghe
+              </Link>
+            ) : book.hasAudio && (
               <Link
                 className="ghost-button"
                 to={`/truyen/${book.slug}/chuong-${audio.chapterNumber}?audio=1`}

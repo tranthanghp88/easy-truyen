@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import type { AudioProgress, Book, ReadingProgressV2, Bookmark } from "../types/models";
+import type { AudioProgress, Book, ReadingProgressV2, Bookmark, SpeechProgress } from "../types/models";
 import { useChapters } from "../hooks/useNovelData";
 import { progressStorage } from "../services/storage";
 
@@ -8,6 +8,7 @@ interface ChapterDrawerProps {
   current: number;
   reading?: ReadingProgressV2;
   audio?: AudioProgress;
+  speech?: SpeechProgress;
   onClose: () => void;
   onNavigate: (n: number) => void;
 }
@@ -17,6 +18,7 @@ export function ChapterDrawer({
   current,
   reading,
   audio,
+  speech,
   onClose,
   onNavigate
 }: ChapterDrawerProps) {
@@ -176,7 +178,9 @@ export function ChapterDrawer({
               <div>
                 <span>NGHE ĐẾN</span>
                 <strong>
-                  {audio
+                  {speech
+                    ? `Chương ${speech.chapterNumber} · đoạn ${speech.paragraphIndex + 1}`
+                    : audio
                     ? `Chương ${audio.chapterNumber} · ${formatTime(audio.currentTime)}`
                     : "Chưa nghe"}
                 </strong>
@@ -232,7 +236,9 @@ export function ChapterDrawer({
                             : "Chưa đọc"}
                         </small>
                       </div>
-                      {c.number === audio?.chapterNumber && <b>ĐANG NGHE</b>}
+                      {c.number === speech?.chapterNumber
+                        ? <b>GIỌNG THIẾT BỊ</b>
+                        : c.number === audio?.chapterNumber && <b>ĐANG NGHE</b>}
                     </button>
                   );
                 })

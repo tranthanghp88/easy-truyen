@@ -72,6 +72,17 @@ export interface AudioProgress {
   updatedAt: string;
 }
 
+export interface SpeechProgress {
+  bookId: string;
+  chapterNumber: number;
+  paragraphIndex: number;
+  paragraphCount: number;
+  playbackRate: number;
+  autoNext: boolean;
+  voiceURI?: string;
+  updatedAt: string;
+}
+
 export interface ReaderSettings {
   theme: ReaderTheme;
   fontSize: number;

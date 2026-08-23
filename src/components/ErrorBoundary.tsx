@@ -47,7 +47,7 @@ export class ErrorBoundary extends Component<Props, State> {
   private handleCopyDiagnostics = () => {
     const errorInfo = sanitizeError(this.state.error, import.meta.env.DEV);
     const diagnostics = {
-      appVersion: import.meta.env.VITE_APP_VERSION || "0.4.0",
+      appVersion: import.meta.env.VITE_APP_VERSION || "0.5.0",
       buildTime: import.meta.env.VITE_BUILD_TIME || "unknown",
       commitHash: import.meta.env.VITE_COMMIT_HASH || "unknown",
       route: window.location.pathname,
@@ -63,7 +63,7 @@ export class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       const isDev = import.meta.env.DEV;
-      const appVersion = import.meta.env.VITE_APP_VERSION || "0.4.0";
+      const appVersion = import.meta.env.VITE_APP_VERSION || "0.5.0";
       const buildTime = import.meta.env.VITE_BUILD_TIME || "unknown";
       const commitHash = import.meta.env.VITE_COMMIT_HASH || "unknown";
       const errorInfo = sanitizeError(this.state.error, isDev);

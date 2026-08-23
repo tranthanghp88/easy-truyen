@@ -1,5 +1,6 @@
 import type {
   AudioProgress,
+  SpeechProgress,
   ReaderSettings,
   ReadingProgressV2,
   PlayerSettings,
@@ -18,7 +19,8 @@ export const CURRENT_SCHEMA_VERSIONS = {
   playerSettings: 1,
   theme: 1,
   chapterStates: 1,
-  audioProgress: 1
+  audioProgress: 1,
+  speechProgress: 1
 } as const;
 
 // Key classifications
@@ -29,6 +31,7 @@ export const migrationSourceKeys = [
 export const managedCurrentKeys = [
   "novel-reader:reading-progress:v2",
   "novel-reader:audio-progress:v1",
+  "novel-reader:speech-progress:v1",
   "novel-reader:reader-settings:v1",
   "novel-reader:player-settings:v1",
   "novel-reader:bookmarks:v1",
@@ -46,6 +49,7 @@ export const KEYS = {
   readingV1: "novel-reader:reading-progress:v1",
   reading: "novel-reader:reading-progress:v2",
   audio: "novel-reader:audio-progress:v1",
+  speech: "novel-reader:speech-progress:v1",
   settings: "novel-reader:reader-settings:v1",
   playerSettings: "novel-reader:player-settings:v1",
   bookmarks: "novel-reader:bookmarks:v1",
@@ -184,7 +188,7 @@ export function createBackupEnvelope(activeJournalBackupKey?: string): { backupK
   const envelope: BackupEnvelope = {
     formatVersion: 1,
     createdAt: new Date().toISOString(),
-    appVersion: "0.4.0",
+    appVersion: "0.5.0",
     entries: backup
   };
 
@@ -604,6 +608,38 @@ function validateAudioProgressMap(data: unknown): Record<string, AudioProgress> 
   return result;
 }
 
+function validateSpeechProgressMap(data: unknown): Record<string, SpeechProgress> {
+  const result: Record<string, SpeechProgress> = {};
+  if (!isObject(data)) return result;
+
+  for (const [bookId, item] of Object.entries(data)) {
+    if (
+      isObject(item) &&
+      item.bookId === bookId &&
+      typeof item.bookId === "string" &&
+      Number.isInteger(item.chapterNumber) && Number(item.chapterNumber) >= 1 &&
+      Number.isInteger(item.paragraphIndex) && Number(item.paragraphIndex) >= 0 &&
+      Number.isInteger(item.paragraphCount) && Number(item.paragraphCount) > 0 &&
+      Number(item.paragraphIndex) < Number(item.paragraphCount) &&
+      typeof item.playbackRate === "number" && item.playbackRate >= 0.5 && item.playbackRate <= 2 &&
+      typeof item.autoNext === "boolean" &&
+      typeof item.updatedAt === "string" && !isNaN(Date.parse(item.updatedAt))
+    ) {
+      result[bookId] = {
+        bookId,
+        chapterNumber: Number(item.chapterNumber),
+        paragraphIndex: Number(item.paragraphIndex),
+        paragraphCount: Number(item.paragraphCount),
+        playbackRate: item.playbackRate,
+        autoNext: item.autoNext,
+        updatedAt: item.updatedAt,
+        ...(typeof item.voiceURI === "string" ? { voiceURI: item.voiceURI } : {})
+      };
+    }
+  }
+  return result;
+}
+
 function validateReaderSettings(data: unknown): ReaderSettings {
   const fallback: ReaderSettings = { theme: "light", fontSize: 19, width: 730 };
   if (!isObject(data)) return fallback;
@@ -767,6 +803,26 @@ export const progressStorage = {
     const all = validateAudioProgressMap(read(KEYS.audio));
     all[value.bookId] = value;
     if (writeUserData(KEYS.audio, all)) {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("novel-progress"));
+      }
+      return true;
+    }
+    return false;
+  },
+
+  getSpeech(bookId: string): SpeechProgress | undefined {
+    return validateSpeechProgressMap(read(KEYS.speech))[bookId];
+  },
+
+  getAllSpeech(): Record<string, SpeechProgress> {
+    return validateSpeechProgressMap(read(KEYS.speech));
+  },
+
+  saveSpeech(value: SpeechProgress): boolean {
+    const all = validateSpeechProgressMap(read(KEYS.speech));
+    all[value.bookId] = value;
+    if (writeUserData(KEYS.speech, all)) {
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("novel-progress"));
       }

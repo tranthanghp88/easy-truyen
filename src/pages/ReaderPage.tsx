@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { AudioPlayer } from "../components/AudioPlayer";
 import { ChapterDrawer } from "../components/ChapterDrawer";
+import { useSpeechReader } from "../components/SpeechReaderProvider";
 import { useBook, useChapter, useAdjacentChapters } from "../hooks/useNovelData";
 import { useReadingPosition } from "../hooks/useReadingPosition";
 import { progressStorage, getPersistenceMode } from "../services/storage";
@@ -21,6 +22,7 @@ export function ReaderPage() {
   const [drawer, setDrawer] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<ReaderSettings>(() => progressStorage.getSettings());
+  const speech = useSpeechReader();
 
   const restoringRef = useRef(true);
   const [progressPercent, setProgressPercent] = useState(0);
@@ -276,12 +278,13 @@ export function ReaderPage() {
           current={number}
           reading={reading}
           audio={audio}
+          speech={progressStorage.getSpeech(book.id)}
           onClose={() => setDrawer(false)}
           onNavigate={go}
         />
       )}
 
-      <article className="reading-column">
+      <article className="reading-column" data-reader-chapter={number}>
         <div className="chapter-heading">
           <span>CHƯƠNG {number}</span>
           <h1>{chapter.title}</h1>
@@ -291,14 +294,30 @@ export function ReaderPage() {
               ▷ Nghe chương này
             </button>
           )}
+          {speech.supported ? (
+            <button
+              className="listen-chapter speech-listen-button"
+              onClick={() => speech.start({
+                book,
+                chapter,
+                paragraphIndex: progressStorage.getSpeech(book.id)?.chapterNumber === chapter.number
+                  ? progressStorage.getSpeech(book.id)?.paragraphIndex
+                  : 0
+              })}
+            >
+              ◖))) {progressStorage.getSpeech(book.id)?.chapterNumber === chapter.number ? "Tiếp tục bằng giọng thiết bị" : "Đọc bằng giọng thiết bị"}
+            </button>
+          ) : (
+            <p className="speech-unavailable">Trình duyệt này không hỗ trợ giọng đọc của thiết bị.</p>
+          )}
         </div>
 
         <div className="story-text">
           {chapter.content.map((p, i) =>
             i === 4 ? (
-              <blockquote key={i} data-paragraph-index={i}>{p}</blockquote>
+              <blockquote className={speech.chapter?.id === chapter.id && speech.paragraphIndex === i ? "speech-current" : ""} key={i} data-paragraph-index={i}>{p}</blockquote>
             ) : (
-              <p className={i === 0 ? "dropcap" : ""} key={i} data-paragraph-index={i}>
+              <p className={`${i === 0 ? "dropcap" : ""} ${speech.chapter?.id === chapter.id && speech.paragraphIndex === i ? "speech-current" : ""}`} key={i} data-paragraph-index={i}>
                 {p}
               </p>
             )
