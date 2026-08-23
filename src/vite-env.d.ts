@@ -5,8 +5,16 @@ interface ImportMetaEnv {
   readonly VITE_BUILD_TIME: string;
   readonly VITE_COMMIT_HASH: string;
   readonly VITE_SUPPORTED_NOVEL_SCHEMAS: string; // JSON string array
+  readonly VITE_SUPABASE_URL?: string;
+  readonly VITE_SUPABASE_PUBLISHABLE_KEY?: string;
+  readonly VITE_SUPABASE_ANON_KEY?: string;
 }
 
 interface ImportMeta {
   readonly env: ImportMetaEnv;
+}
+
+interface Window {
+  __MOCK_SUPABASE_URL__?: string;
+  __MOCK_SUPABASE_KEY__?: string;
 }

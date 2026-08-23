@@ -12,7 +12,7 @@
     "lint": "eslint src",
     "generate:fixtures": "node scripts/generate-fixture.cjs",
     "test": "npm run test:unit",
-    "test:unit": "tsx --test tests/unit/repository.test.ts tests/unit/storage.test.ts tests/unit/theme.test.ts tests/unit/migration.test.ts",
+    "test:unit": "tsx --test tests/unit/repository.test.ts tests/unit/storage.test.ts tests/unit/theme.test.ts tests/unit/migration.test.ts tests/unit/auth.test.ts",
     "test:e2e": "playwright test",
     "qa:screenshots": "node scripts/take-screenshots.js",
     "verify:spa": "node scripts/verify-spa.js",
@@ -26,6 +26,7 @@
     "test:concurrency:required": "tsx --test tests/integration/db_concurrency.test.ts"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.112.3",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "react-router-dom": "7.9.4"

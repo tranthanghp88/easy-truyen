@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Header } from "../components/Header";
 import { BookCover } from "../components/BookCover";
 import { useBooks } from "../hooks/useNovelData";
@@ -16,6 +16,21 @@ export function LibraryPage() {
   const [sort, setSort] = useState<Sort>("recent-read");
   const [progress, setProgress] = useState<Record<string, ReadingProgressV2>>({});
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [successToast, setSuccessToast] = useState<string | null>(() =>
+    (location.state as { authSuccessMessage?: string } | null)?.authSuccessMessage ?? null
+  );
+
+  useEffect(() => {
+    if (successToast) {
+      navigate(location.pathname + location.search, { replace: true, state: null });
+      const timer = setTimeout(() => {
+        setSuccessToast(null);
+      }, 5000);
+      return () => clearTimeout(timer);
+    }
+  }, [location.pathname, location.search, navigate, successToast]);
 
   useEffect(() => {
     // Sync progress & history
@@ -113,6 +128,23 @@ export function LibraryPage() {
   return (
     <main className="app-shell v2-home">
       <Header />
+      {successToast && (
+        <div
+          className="auth-success-toast"
+          style={{
+            background: "var(--success, #059669)",
+            color: "#ffffff",
+            padding: "12px 24px",
+            borderRadius: "6px",
+            marginBottom: "20px",
+            fontSize: "14px",
+            textAlign: "center",
+            fontWeight: "bold",
+          }}
+        >
+          {successToast}
+        </div>
+      )}
       {isReadOnly && (
         <div style={{
           background: "#b91c1c",

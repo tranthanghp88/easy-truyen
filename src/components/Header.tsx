@@ -2,10 +2,13 @@ import { useEffect, useState } from "react";
 import { Link, NavLink } from "react-router-dom";
 import { progressStorage } from "../services/storage";
 import { applyTheme, THEMES } from "../themes/registry";
+import { useAuth } from "../auth/useAuth";
+import { AccountMenu } from "./AccountMenu";
 
 export function Header() {
   const [themeId, setThemeId] = useState(() => progressStorage.getThemeId());
   const isDark = THEMES[themeId]?.mode === "dark";
+  const { status } = useAuth();
 
   useEffect(() => {
     const syncTheme = () => setThemeId(progressStorage.getThemeId());
@@ -41,7 +44,30 @@ export function Header() {
         >
           {isDark ? "☀" : "☾"}
         </button>
-        <div className="avatar">TP</div>
+
+        {status === "initializing" && <div className="avatar-skeleton" />}
+        {status === "authenticated" && <AccountMenu />}
+        {(status === "anonymous" || status === "config-unavailable" || status === "error") && (
+          <Link
+            to="/dang-nhap"
+            className="ghost-button"
+            style={{
+              height: "40px",
+              padding: "0 16px",
+              display: "inline-flex",
+              alignItems: "center",
+              borderRadius: "4px",
+              fontWeight: 700,
+              fontSize: "13px",
+              textDecoration: "none",
+              border: "1px solid var(--border)",
+              background: "var(--surface)",
+              color: "var(--text-primary)",
+            }}
+          >
+            Đăng nhập
+          </Link>
+        )}
       </div>
     </header>
   );
