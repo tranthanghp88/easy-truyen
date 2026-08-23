@@ -158,4 +158,7 @@ export interface NovelRepository {
   getChapter(bookId: string, chapterNumber: number): Promise<Chapter | undefined>;
   getAdjacentChapters(bookId: string, chapterNumber: number): Promise<{ prev?: ChapterMetadata; next?: ChapterMetadata }>;
   getFirstAudioChapterNumber(bookId: string): Promise<number | undefined>;
+  invalidateBook(slug: string): void;
+  refreshBook(slug: string): Promise<Book | undefined>;
+  clearCatalogCache(slug: string): void;
 }

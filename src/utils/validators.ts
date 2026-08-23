@@ -155,6 +155,9 @@ export interface BookManifest {
   book: Book;
   catalogChunkSize: number;
   contentChunkSize: number;
+  catalogChunks?: Record<string, string>;
+  contentChunks?: Record<string, string>;
+  revision?: number;
 }
 
 export function validateBookManifest(data: unknown): BookManifest {
@@ -177,11 +180,48 @@ export function validateBookManifest(data: unknown): BookManifest {
     throw new SchemaValidationError("Book manifest contentChunkSize must be a positive integer");
   }
 
+  const catalogChunks: Record<string, string> = {};
+  if (data.catalogChunks !== undefined && data.catalogChunks !== null) {
+    if (!isObject(data.catalogChunks)) {
+      throw new SchemaValidationError("Book manifest catalogChunks must be an object");
+    }
+    for (const [key, val] of Object.entries(data.catalogChunks)) {
+      if (typeof val !== "string") {
+        throw new SchemaValidationError(`Book manifest catalogChunks value for key '${key}' must be a string`);
+      }
+      catalogChunks[key] = val;
+    }
+  }
+
+  const contentChunks: Record<string, string> = {};
+  if (data.contentChunks !== undefined && data.contentChunks !== null) {
+    if (!isObject(data.contentChunks)) {
+      throw new SchemaValidationError("Book manifest contentChunks must be an object");
+    }
+    for (const [key, val] of Object.entries(data.contentChunks)) {
+      if (typeof val !== "string") {
+        throw new SchemaValidationError(`Book manifest contentChunks value for key '${key}' must be a string`);
+      }
+      contentChunks[key] = val;
+    }
+  }
+
+  let revision: number | undefined = undefined;
+  if (data.revision !== undefined && data.revision !== null) {
+    revision = Number(data.revision);
+    if (!Number.isInteger(revision) || revision < 0) {
+      throw new SchemaValidationError("Book manifest revision must be a non-negative integer");
+    }
+  }
+
   return {
     schemaVersion: data.schemaVersion as string,
     book,
     catalogChunkSize,
-    contentChunkSize
+    contentChunkSize,
+    ...(data.catalogChunks !== undefined ? { catalogChunks } : {}),
+    ...(data.contentChunks !== undefined ? { contentChunks } : {}),
+    ...(revision !== undefined ? { revision } : {})
   };
 }
 

@@ -8,17 +8,49 @@ import {
 } from "../utils/validators";
 import { NotFoundError, NetworkError, DataIntegrityError } from "./errors";
 
+function joinUrl(base: string, path: string): string {
+  const cleanBase = base.endsWith("/") ? base.slice(0, -1) : base;
+  const cleanPath = path.startsWith("/") ? path.slice(1) : path;
+  return `${cleanBase}/${cleanPath}`;
+}
+
 export class JsonNovelRepository implements NovelRepository {
   private libraryPromise: Promise<Book[]> | null = null;
   private bookManifestPromises = new Map<string, Promise<BookManifest>>(); // key: slug
   private catalogPromises = new Map<string, Promise<ChapterMetadata[]>>(); // key: "slug:chunkNum"
   private contentPromises = new Map<string, Promise<Record<string, string[]>>>(); // key: "slug:chunkNum"
+  private configPromise: Promise<string> | null = null;
 
   private idToSlugMap = new Map<string, string>();
 
-  private async fetchJson<T>(url: string): Promise<T> {
+  private getBaseUrlPromise(): Promise<string> {
+    if (this.configPromise) return this.configPromise;
+    const defaultUrl = (typeof import.meta.env !== "undefined" && import.meta.env.VITE_NOVEL_DATA_BASE_URL) || "/novels";
+    if (typeof window === "undefined" || typeof fetch !== "function") {
+      this.configPromise = Promise.resolve(defaultUrl);
+      return this.configPromise;
+    }
+    this.configPromise = fetch("/config.json")
+      .then(res => {
+        if (!res.ok) throw new Error("config.json not found");
+        return res.json();
+      })
+      .then((data: unknown) => {
+        const obj = data as Record<string, unknown>;
+        if (obj && typeof obj.novelDataBaseUrl === "string") {
+          return obj.novelDataBaseUrl;
+        }
+        return defaultUrl;
+      })
+      .catch(() => {
+        return defaultUrl;
+      });
+    return this.configPromise;
+  }
+
+  private async fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, init);
       if (!res.ok) {
         if (res.status === 404) {
           throw new NotFoundError(`Resource not found: ${url}`);
@@ -44,7 +76,8 @@ export class JsonNovelRepository implements NovelRepository {
   async listBooks(): Promise<Book[]> {
     if (this.libraryPromise) return this.libraryPromise;
 
-    this.libraryPromise = this.fetchJson<unknown>("/novels/index.json")
+    this.libraryPromise = this.getBaseUrlPromise()
+      .then(baseUrl => this.fetchJson<unknown>(joinUrl(baseUrl, "index.json"), { cache: "no-cache" }))
       .then(data => {
         const manifest = validateLibraryManifest(data);
         for (const b of manifest.books) {
@@ -72,11 +105,18 @@ export class JsonNovelRepository implements NovelRepository {
     }
   }
 
-  private async getBookManifest(bookIdOrSlug: string): Promise<BookManifest> {
+  private async getBookManifest(bookIdOrSlug: string, bypassCache = false): Promise<BookManifest> {
     const slug = this.getSlug(bookIdOrSlug);
     let promise = this.bookManifestPromises.get(slug);
-    if (!promise) {
-      promise = this.fetchJson<unknown>(`/novels/${slug}/manifest.json`)
+    if (!promise || bypassCache) {
+      promise = this.getBaseUrlPromise()
+        .then(baseUrl => {
+          let url = joinUrl(baseUrl, `${slug}/manifest.json`);
+          if (bypassCache) {
+            url += `?t=${Date.now()}`;
+          }
+          return this.fetchJson<unknown>(url, { cache: "no-cache" });
+        })
         .then(data => {
           const manifest = validateBookManifest(data);
           this.idToSlugMap.set(manifest.book.id, manifest.book.slug);
@@ -102,7 +142,12 @@ export class JsonNovelRepository implements NovelRepository {
     const cacheKey = `${slug}:${chunkNumber}`;
     let promise = this.catalogPromises.get(cacheKey);
     if (!promise) {
-      promise = this.fetchJson<unknown>(`/novels/${slug}/catalog/${chunkNumber}.json`)
+      promise = Promise.all([this.getBaseUrlPromise(), this.getBookManifest(slug)])
+        .then(([baseUrl, manifest]) => {
+          const hash = manifest.catalogChunks?.[String(chunkNumber)];
+          const filename = hash ? `${chunkNumber}.${hash}.json` : `${chunkNumber}.json`;
+          return this.fetchJson<unknown>(joinUrl(baseUrl, `${slug}/catalog/${filename}`));
+        })
         .then(data => {
           const chunk = validateCatalogChunk(data, chunkNumber, bookId, catalogChunkSize, totalChapters);
           return chunk.chapters;
@@ -126,7 +171,12 @@ export class JsonNovelRepository implements NovelRepository {
     const cacheKey = `${slug}:${chunkNumber}`;
     let promise = this.contentPromises.get(cacheKey);
     if (!promise) {
-      promise = this.fetchJson<unknown>(`/novels/${slug}/chapters/${chunkNumber}.json`)
+      promise = Promise.all([this.getBaseUrlPromise(), this.getBookManifest(slug)])
+        .then(([baseUrl, manifest]) => {
+          const hash = manifest.contentChunks?.[String(chunkNumber)];
+          const filename = hash ? `${chunkNumber}.${hash}.json` : `${chunkNumber}.json`;
+          return this.fetchJson<unknown>(joinUrl(baseUrl, `${slug}/chapters/${filename}`));
+        })
         .then(data => {
           const chunk = validateChapterContentChunk(data, chunkNumber, contentChunkSize, totalChapters);
           return chunk.chapters;
@@ -291,6 +341,37 @@ export class JsonNovelRepository implements NovelRepository {
       }
     }
     return undefined;
+  }
+
+  invalidateBook(slug: string): void {
+    const cleanSlug = this.getSlug(slug);
+    this.bookManifestPromises.delete(cleanSlug);
+    for (const key of Array.from(this.catalogPromises.keys())) {
+      if (key.startsWith(`${cleanSlug}:`)) {
+        this.catalogPromises.delete(key);
+      }
+    }
+    for (const key of Array.from(this.contentPromises.keys())) {
+      if (key.startsWith(`${cleanSlug}:`)) {
+        this.contentPromises.delete(key);
+      }
+    }
+    this.libraryPromise = null;
+  }
+
+  async refreshBook(slug: string): Promise<Book | undefined> {
+    this.invalidateBook(slug);
+    await this.getBookManifest(slug, true);
+    return this.getBook(slug);
+  }
+
+  clearCatalogCache(slug: string): void {
+    const cleanSlug = this.getSlug(slug);
+    for (const key of Array.from(this.catalogPromises.keys())) {
+      if (key.startsWith(`${cleanSlug}:`)) {
+        this.catalogPromises.delete(key);
+      }
+    }
   }
 }
 

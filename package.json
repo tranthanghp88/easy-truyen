@@ -15,7 +15,12 @@
     "test:unit": "tsx --test tests/unit/repository.test.ts tests/unit/storage.test.ts tests/unit/theme.test.ts tests/unit/migration.test.ts",
     "test:e2e": "playwright test",
     "qa:screenshots": "node scripts/take-screenshots.js",
-    "verify:spa": "node scripts/verify-spa.js"
+    "verify:spa": "node scripts/verify-spa.js",
+    "data:serve": "node scripts/local-data-server.js",
+    "publish:local": "tsx publisher/cli.ts publish",
+    "publish:dry-run": "tsx publisher/cli.ts publish --dry-run",
+    "publish:rollback": "tsx publisher/cli.ts rollback",
+    "test:publisher": "tsx --test tests/unit/publisher.test.ts"
   },
   "dependencies": {
     "react": "19.2.6",

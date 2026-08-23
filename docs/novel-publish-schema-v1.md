@@ -50,7 +50,7 @@ Chứa danh sách tất cả các cuốn sách có sẵn trong hệ thống.
   ```
 
 ### 2.2. Book Manifest (`manifest.json`)
-Cấu hình chi tiết của cuốn sách và kích thước phân chia của các tệp mục lục và nội dung chương.
+Cấu hình chi tiết của cuốn sách, kích thước phân chia và sơ đồ mã băm của catalog/content chunks.
 * **Đường dẫn**: `/novels/<book-slug>/manifest.json`
 * **Cấu trúc JSON**:
   ```json
@@ -71,7 +71,16 @@ Cấu hình chi tiết của cuốn sách và kích thước phân chia của c�
       "color": "coral"
     },
     "catalogChunkSize": 500,
-    "contentChunkSize": 50
+    "contentChunkSize": 50,
+    "catalogChunks": {
+      "1": "a1b2c3d4",
+      "2": "e5f6g7h8"
+    },
+    "contentChunks": {
+      "1": "b8c7d6e5",
+      "2": "f4g3h2j1"
+    },
+    "revision": 3
   }
   ```
 
