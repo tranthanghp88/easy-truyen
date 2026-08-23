@@ -20,7 +20,10 @@
     "publish:local": "tsx publisher/cli.ts publish",
     "publish:dry-run": "tsx publisher/cli.ts publish --dry-run",
     "publish:rollback": "tsx publisher/cli.ts rollback",
-    "test:publisher": "tsx --test tests/unit/publisher.test.ts"
+    "test:publisher": "tsx --test tests/unit/publisher.test.ts",
+    "test:db": "supabase test db",
+    "test:concurrency": "tsx --test tests/integration/db_concurrency.test.ts",
+    "test:concurrency:required": "tsx --test tests/integration/db_concurrency.test.ts"
   },
   "dependencies": {
     "react": "19.2.6",
@@ -31,6 +34,7 @@
     "@eslint/js": "9.39.4",
     "@playwright/test": "1.49.1",
     "@types/node": "22.19.19",
+    "@types/pg": "^8.23.1",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "6.0.2",
@@ -39,6 +43,7 @@
     "eslint-plugin-react": "7.37.5",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "16.4.0",
+    "pg": "^8.23.0",
     "tsx": "4.23.12",
     "typescript": "5.9.3",
     "typescript-eslint": "8.59.3",
