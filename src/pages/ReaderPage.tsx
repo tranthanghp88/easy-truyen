@@ -4,7 +4,7 @@ import { AudioPlayer } from "../components/AudioPlayer";
 import { ChapterDrawer } from "../components/ChapterDrawer";
 import { useBook, useChapter, useAdjacentChapters } from "../hooks/useNovelData";
 import { useReadingPosition } from "../hooks/useReadingPosition";
-import { progressStorage } from "../services/storage";
+import { progressStorage, getPersistenceMode } from "../services/storage";
 import { applyTheme } from "../themes/registry";
 import type { ReaderSettings } from "../types/models";
 
@@ -96,17 +96,16 @@ export function ReaderPage() {
         e.preventDefault();
         const currentSaved = progressStorage.getReading(book.id);
         const pIndex = currentSaved?.paragraphIndex ?? 0;
-        progressStorage.addBookmark({
+        const success = progressStorage.addBookmark({
           id: crypto.randomUUID(),
           bookId: book.id,
           chapterNumber: chapter.number,
           paragraphIndex: pIndex,
           createdAt: new Date().toISOString()
         });
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new Event("novel-bookmarks-update"));
+        if (success) {
+          alert(`Đã lưu dấu trang tại đoạn văn ${pIndex + 1}!`);
         }
-        alert(`Đã lưu dấu trang tại đoạn văn ${pIndex + 1}!`);
       }
 
       if (e.altKey) {
@@ -127,7 +126,6 @@ export function ReaderPage() {
   // Apply and synchronize theme preference
   useEffect(() => {
     applyTheme(settings.theme);
-    progressStorage.saveThemeId(settings.theme);
   }, [settings.theme]);
 
   useEffect(() => {
@@ -143,8 +141,12 @@ export function ReaderPage() {
 
   const updateSettings = (nextSetting: Partial<ReaderSettings>) => {
     const value = { ...settings, ...nextSetting };
-    setSettings(value);
-    progressStorage.saveSettings(value);
+    const success = progressStorage.saveSettings(value);
+    if (success) {
+      setSettings(value);
+    } else {
+      setSettings(progressStorage.getSettings());
+    }
   };
 
   // Render proper loading and error states to prevent chớp 404
@@ -201,6 +203,8 @@ export function ReaderPage() {
     updatedAt: new Date().toISOString()
   };
 
+  const isReadOnly = getPersistenceMode() === "read-only-future-schema";
+
   return (
     <main
       className={`reader production-reader theme-${settings.theme} ${audioActive ? "has-audio" : ""}`}
@@ -209,11 +213,27 @@ export function ReaderPage() {
         "--reader-font": `${settings.fontSize}px`
       } as React.CSSProperties}
     >
+      {isReadOnly && (
+        <div style={{
+          background: "#b91c1c",
+          color: "#ffffff",
+          padding: "8px 24px",
+          fontSize: "12px",
+          textAlign: "center",
+          fontWeight: "bold",
+          fontFamily: "var(--sans)",
+          position: "sticky",
+          top: 0,
+          zIndex: 49
+        }} className="future-schema-banner">
+          ⚠️ Chế độ đọc an toàn (Read-Only) đang bật do phát hiện cấu trúc dữ liệu mới hơn.
+        </div>
+      )}
       <div className="reader-progress">
         <i style={{ width: `${progressPercent}%` }} />
       </div>
 
-      <header className="reader-header">
+      <header className="reader-header" style={isReadOnly ? { top: "33px" } : undefined}>
         <Link className="reader-brand" to="/">V</Link>
         <div className="reader-book">
           <span>{book.title.toUpperCase()}</span>
@@ -224,17 +244,16 @@ export function ReaderPage() {
             onClick={() => {
               const currentSaved = progressStorage.getReading(book.id);
               const pIndex = currentSaved?.paragraphIndex ?? 0;
-              progressStorage.addBookmark({
+              const success = progressStorage.addBookmark({
                 id: crypto.randomUUID(),
                 bookId: book.id,
                 chapterNumber: chapter.number,
                 paragraphIndex: pIndex,
                 createdAt: new Date().toISOString()
               });
-              if (typeof window !== "undefined") {
-                window.dispatchEvent(new Event("novel-bookmarks-update"));
+              if (success) {
+                alert(`Đã lưu dấu trang tại đoạn văn ${pIndex + 1}!`);
               }
-              alert(`Đã lưu dấu trang tại đoạn văn ${pIndex + 1}!`);
             }}
             aria-label="Đánh dấu trang"
             style={{ fontWeight: "bold" }}

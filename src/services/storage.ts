@@ -7,8 +7,42 @@ import type {
   HistoryEntry,
   ChapterStatusMap
 } from "../types/models";
+import { THEMES, DEFAULT_THEME } from "../themes/registry";
 
-const KEYS = {
+// Schema Version Registry
+export const CURRENT_SCHEMA_VERSIONS = {
+  progress: 2,
+  bookmarks: 1,
+  history: 1,
+  settings: 1,
+  playerSettings: 1,
+  theme: 1,
+  chapterStates: 1,
+  audioProgress: 1
+} as const;
+
+// Key classifications
+export const migrationSourceKeys = [
+  "novel-reader:reading-progress:v1"
+];
+
+export const managedCurrentKeys = [
+  "novel-reader:reading-progress:v2",
+  "novel-reader:audio-progress:v1",
+  "novel-reader:reader-settings:v1",
+  "novel-reader:player-settings:v1",
+  "novel-reader:bookmarks:v1",
+  "novel-reader:reading-history:v1",
+  "novel-reader:chapter-states:v1",
+  "novel-reader:theme:v1"
+];
+
+export const metadataKeys = [
+  "novel-reader:schema-versions:v1",
+  "novel-reader:migration-journal:v1"
+];
+
+export const KEYS = {
   readingV1: "novel-reader:reading-progress:v1",
   reading: "novel-reader:reading-progress:v2",
   audio: "novel-reader:audio-progress:v1",
@@ -17,11 +51,59 @@ const KEYS = {
   bookmarks: "novel-reader:bookmarks:v1",
   history: "novel-reader:reading-history:v1",
   chapterStates: "novel-reader:chapter-states:v1",
-  theme: "novel-reader:theme:v1"
+  theme: "novel-reader:theme:v1",
+  versions: "novel-reader:schema-versions:v1",
+  journal: "novel-reader:migration-journal:v1"
 } as const;
+
+export type PersistenceMode = "read-write" | "read-only-future-schema" | "recovery";
+let currentPersistenceMode: PersistenceMode = "read-write";
+
+export function getPersistenceMode(): PersistenceMode {
+  return currentPersistenceMode;
+}
+
+export function setPersistenceMode(mode: PersistenceMode) {
+  currentPersistenceMode = mode;
+}
 
 const isObject = (val: unknown): val is Record<string, unknown> => {
   return typeof val === "object" && val !== null && !Array.isArray(val);
+};
+
+// Raw internal string writer bypassing compatibility guards
+export function writeInternalRaw(key: string, valueString: string) {
+  try {
+    localStorage.setItem(key, valueString);
+  } catch (e) {
+    console.error("Internal write failed:", e);
+    throw e; // Propagate all write errors so migration runner can catch and rollback
+  }
+}
+
+// User-facing structured object writer with write guards
+export const writeUserData = <T>(key: string, value: T): boolean => {
+  if (currentPersistenceMode !== "read-write") {
+    console.warn(`Blocked save to ${key}: Storage is in ${currentPersistenceMode} mode.`);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("novel-write-blocked", { detail: { key } }));
+    }
+    return false;
+  }
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (e) {
+    if (e instanceof DOMException && (e.name === "QuotaExceededError" || e.code === 22)) {
+      console.warn("Storage quota exceeded during user write");
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("novel-quota-exceeded", { detail: { key } }));
+      }
+    } else {
+      console.error("Failed to write to localStorage:", e);
+    }
+    return false;
+  }
 };
 
 const read = (key: string): unknown => {
@@ -34,13 +116,377 @@ const read = (key: string): unknown => {
   }
 };
 
-const write = <T>(key: string, value: T) => {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch (e) {
-    console.error("Failed to write to localStorage:", e);
+export interface BackupEnvelope {
+  formatVersion: number;
+  createdAt: string;
+  appVersion: string;
+  entries: Record<string, string | null>;
+}
+
+export interface MigrationJournal {
+  formatVersion: number;
+  migrationId: string;
+  status: "running" | "completed" | "failed";
+  backupKey: string;
+  backupChecksum: string;
+  fromVersions: Record<string, number>;
+  targetVersions: Record<string, number>;
+  startedAt: string;
+}
+
+// Checksum builder
+export function calculateChecksum(entries: Record<string, string | null>): string {
+  const sortedKeys = Object.keys(entries).sort();
+  const parts = sortedKeys.map(k => `${k}:${entries[k]}`);
+  const str = parts.join("|");
+  let hash = 5381;
+  for (let i = 0; i < str.length; i++) {
+    hash = (hash * 33) ^ str.charCodeAt(i);
   }
-};
+  return String(hash >>> 0);
+}
+
+export function restoreRawSnapshot(oldThemeRaw: string | null, oldSettingsRaw: string | null): void {
+  try {
+    if (oldThemeRaw === null) {
+      localStorage.removeItem(KEYS.theme);
+    } else {
+      localStorage.setItem(KEYS.theme, oldThemeRaw);
+    }
+    if (oldSettingsRaw === null) {
+      localStorage.removeItem(KEYS.settings);
+    } else {
+      localStorage.setItem(KEYS.settings, oldSettingsRaw);
+    }
+  } catch (err) {
+    console.error("Critical: Rollback transaction failed. Degrading persistence mode.", err);
+    setPersistenceMode("recovery");
+  }
+}
+
+// Create backup envelope and return checksum and backup key name
+export function createBackupEnvelope(activeJournalBackupKey?: string): { backupKey: string; checksum: string } {
+  const backup: Record<string, string | null> = {};
+
+  // Backup managed keys
+  for (const key of managedCurrentKeys) {
+    backup[key] = localStorage.getItem(key);
+  }
+
+  // Backup source keys if present
+  for (const key of migrationSourceKeys) {
+    backup[key] = localStorage.getItem(key);
+  }
+
+  // Backup versions registry
+  backup[KEYS.versions] = localStorage.getItem(KEYS.versions);
+
+  const envelope: BackupEnvelope = {
+    formatVersion: 1,
+    createdAt: new Date().toISOString(),
+    appVersion: "0.4.0",
+    entries: backup
+  };
+
+  const envelopeStr = JSON.stringify(envelope);
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const rand = Math.random().toString(36).substring(2, 8);
+  const backupKey = `novel-reader:backup:${timestamp}:${rand}`;
+
+  // Helper to prune backups (ignoring key currently locked by journal, but keeping total count <= 5)
+  const pruneOldBackups = (maxAllowed = 4) => {
+    const backupKeysList: string[] = [];
+    let isLockedExists = false;
+
+    if (activeJournalBackupKey && localStorage.getItem(activeJournalBackupKey) !== null) {
+      isLockedExists = true;
+    }
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("novel-reader:backup:") && k !== activeJournalBackupKey) {
+        backupKeysList.push(k);
+      }
+    }
+    backupKeysList.sort(); // Lexicographical ISO timestamp sorting
+
+    const allowedUnlocked = isLockedExists ? Math.max(0, maxAllowed - 1) : maxAllowed;
+
+    while (backupKeysList.length > allowedUnlocked) {
+      const oldestKey = backupKeysList.shift();
+      if (oldestKey) {
+        localStorage.removeItem(oldestKey);
+      }
+    }
+  };
+
+  // Run initial prune to limit existing backups to 4 (so new backup makes it 5)
+  pruneOldBackups(4);
+
+  try {
+    writeInternalRaw(backupKey, envelopeStr);
+  } catch {
+    // If quota/write fails, prune old backups down to 2 to free up space and try one more time
+    pruneOldBackups(2);
+    writeInternalRaw(backupKey, envelopeStr);
+  }
+
+  // Verification step (Read back, parse, and verify exact checksum matches)
+  const readBack = localStorage.getItem(backupKey);
+  if (!readBack) throw new Error("Verification failed: backup key is missing after write");
+  const parsed = JSON.parse(readBack) as BackupEnvelope;
+
+  // Verify checksum and keys matches exactly
+  for (const key of Object.keys(backup)) {
+    if (parsed.entries[key] !== backup[key]) {
+      throw new Error(`Verification failed: backup content mismatch for key ${key}`);
+    }
+  }
+
+  const checksum = calculateChecksum(backup);
+  return { backupKey, checksum };
+}
+
+// Restore all keys from backup envelope
+export function restoreBackup(backupKey: string, expectedChecksum: string) {
+  const rawEnvelope = localStorage.getItem(backupKey);
+  if (!rawEnvelope) {
+    throw new Error(`Rollback failed: backup file ${backupKey} is missing`);
+  }
+  const envelope = JSON.parse(rawEnvelope) as BackupEnvelope;
+  const checksum = calculateChecksum(envelope.entries);
+  if (checksum !== expectedChecksum) {
+    throw new Error("Rollback failed: backup checksum mismatch!");
+  }
+
+  // Restore raw string values or delete key if null
+  for (const [key, rawValue] of Object.entries(envelope.entries)) {
+    if (rawValue === null) {
+      localStorage.removeItem(key);
+    } else {
+      writeInternalRaw(key, rawValue);
+    }
+  }
+}
+
+// PERSISTENCE MIGRATIONS ENGINE
+
+// Idempotent transform progress V1 to V2
+export function migrateProgressV1ToV2() {
+  const v1Data = read(KEYS.readingV1);
+  const v2Data = read(KEYS.reading);
+
+  const v1Map = validateReadingProgressMapV1(v1Data);
+  const v2Map = validateReadingProgressMapV2(v2Data);
+
+  let changed = false;
+
+  for (const [bookId, v1Entry] of Object.entries(v1Map)) {
+    if (!v2Map[bookId]) {
+      v2Map[bookId] = {
+        bookId: v1Entry.bookId,
+        chapterNumber: v1Entry.chapterNumber,
+        progressPercent: v1Entry.progressPercent,
+        updatedAt: v1Entry.updatedAt
+      };
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    writeUserData(KEYS.reading, v2Map);
+  }
+}
+
+// Idempotent theme setting migration
+export function migrateTheme() {
+  const currentTheme = localStorage.getItem(KEYS.theme);
+  if (!currentTheme) {
+    const oldSettings = read(KEYS.settings);
+    const settings = validateReaderSettings(oldSettings);
+    writeUserData(KEYS.theme, { themeId: settings.theme });
+  }
+}
+
+// Run boot persistence initialization
+export function initPersistence() {
+  // 1. Compatibility Check (Future Version Gating)
+  const rawVersions = localStorage.getItem(KEYS.versions);
+  if (rawVersions) {
+    let storedVersions: Record<string, unknown>;
+    try {
+      storedVersions = JSON.parse(rawVersions);
+      if (!isObject(storedVersions)) {
+        currentPersistenceMode = "recovery";
+        console.error("Storage versions registry is not a valid object. Locked in recovery mode.");
+        return;
+      }
+    } catch {
+      currentPersistenceMode = "recovery";
+      console.error("Storage versions registry is malformed JSON. Locked in recovery mode.");
+      return;
+    }
+
+    let futureSchemaFound = false;
+    let hasUnsafeVersion = false;
+
+    for (const [key, storedVer] of Object.entries(storedVersions)) {
+      if (typeof storedVer !== "number" || !Number.isInteger(storedVer) || storedVer <= 0) {
+        hasUnsafeVersion = true;
+        break;
+      }
+      const supportedVer = CURRENT_SCHEMA_VERSIONS[key as keyof typeof CURRENT_SCHEMA_VERSIONS];
+      if (supportedVer === undefined || storedVer > supportedVer) {
+        futureSchemaFound = true;
+      }
+    }
+
+    if (hasUnsafeVersion) {
+      currentPersistenceMode = "recovery";
+      console.error("Unsafe schema version (non-positive integer) detected. Locked in recovery mode.");
+      return;
+    }
+
+    if (futureSchemaFound) {
+      currentPersistenceMode = "read-only-future-schema";
+      console.warn("Storage is locked in read-only-future-schema mode (Future or unknown DB versions present).");
+      return;
+    }
+  }
+
+  // 2. Journal recovery check
+  const rawJournal = localStorage.getItem(KEYS.journal);
+  if (rawJournal) {
+    try {
+      const journal = JSON.parse(rawJournal) as MigrationJournal;
+      if (journal.status === "running") {
+        let rollbackSuccess = false;
+        // Rollback once to protect data
+        try {
+          restoreBackup(journal.backupKey, journal.backupChecksum);
+          journal.status = "failed";
+          writeInternalRaw(KEYS.journal, JSON.stringify(journal));
+          currentPersistenceMode = "recovery";
+          rollbackSuccess = true;
+        } catch (rollbackErr) {
+          currentPersistenceMode = "recovery";
+          throw new Error(`Rollback failed during recovery of interrupted migration: ${rollbackErr instanceof Error ? rollbackErr.message : rollbackErr}`);
+        }
+        if (rollbackSuccess) {
+          throw new Error(`Interrupted migration detected. Rolled back from backup: ${journal.backupKey}. Recovery mode active.`);
+        }
+      } else if (journal.status === "failed") {
+        currentPersistenceMode = "recovery";
+        return;
+      }
+    } catch (e) {
+      currentPersistenceMode = "recovery";
+      throw e;
+    }
+  }
+
+  // 3. Normal Migration execution
+  let needsMigration = false;
+  let currentVersions: Record<string, number> = {};
+  if (rawVersions) {
+    try {
+      currentVersions = JSON.parse(rawVersions);
+    } catch {
+      currentVersions = {};
+    }
+  }
+
+  for (const key of Object.keys(CURRENT_SCHEMA_VERSIONS)) {
+    const v = currentVersions[key];
+    if (v === undefined || v < CURRENT_SCHEMA_VERSIONS[key as keyof typeof CURRENT_SCHEMA_VERSIONS]) {
+      needsMigration = true;
+      break;
+    }
+  }
+
+  // If already up to date, just register versions if missing and exit
+  if (!needsMigration) {
+    writeUserData(KEYS.versions, CURRENT_SCHEMA_VERSIONS);
+    return;
+  }
+
+  // Perform migration steps
+  let backupKeyName = "";
+  let backupChecksumCode = "";
+  try {
+    const { backupKey, checksum } = createBackupEnvelope();
+    backupKeyName = backupKey;
+    backupChecksumCode = checksum;
+  } catch (backupErr) {
+    currentPersistenceMode = "recovery";
+    throw new Error(`Migration aborted: could not write recovery backup. ${backupErr instanceof Error ? backupErr.message : backupErr}`);
+  }
+
+  // Open journal
+  const migrationId = Math.random().toString(36).substring(2, 10);
+  const journalObj: MigrationJournal = {
+    formatVersion: 1,
+    migrationId,
+    status: "running",
+    backupKey: backupKeyName,
+    backupChecksum: backupChecksumCode,
+    fromVersions: currentVersions,
+    targetVersions: CURRENT_SCHEMA_VERSIONS,
+    startedAt: new Date().toISOString()
+  };
+
+  writeInternalRaw(KEYS.journal, JSON.stringify(journalObj));
+
+  try {
+    // Run transformations in memory
+    // Progress migration V1 to V2
+    const v1Data = read(KEYS.readingV1);
+    if (v1Data) {
+      const v1Map = validateReadingProgressMapV1(v1Data);
+      const v2Map = validateReadingProgressMapV2(read(KEYS.reading));
+      for (const [bookId, entry] of Object.entries(v1Map)) {
+        if (!v2Map[bookId]) {
+          v2Map[bookId] = {
+            bookId: entry.bookId,
+            chapterNumber: entry.chapterNumber,
+            progressPercent: entry.progressPercent,
+            updatedAt: entry.updatedAt
+          };
+        }
+      }
+      writeInternalRaw(KEYS.reading, JSON.stringify(v2Map));
+    }
+
+    // Settings theme migration
+    const oldSettings = read(KEYS.settings);
+    if (oldSettings) {
+      const settings = validateReaderSettings(oldSettings);
+      const themeVal = { themeId: settings.theme };
+      writeInternalRaw(KEYS.theme, JSON.stringify(themeVal));
+    }
+
+    // Write versions registry
+    writeInternalRaw(KEYS.versions, JSON.stringify(CURRENT_SCHEMA_VERSIONS));
+
+    // Mark journal completed
+    journalObj.status = "completed";
+    localStorage.removeItem(KEYS.journal); // Successfully completed, clean up journal
+  } catch (migrationErr) {
+    // Transform failed, trigger Rollback immediately
+    try {
+      restoreBackup(backupKeyName, backupChecksumCode);
+      journalObj.status = "failed";
+      writeInternalRaw(KEYS.journal, JSON.stringify(journalObj));
+      currentPersistenceMode = "recovery";
+    } catch (rollbackErr) {
+      currentPersistenceMode = "recovery";
+      throw new Error(`Migration failed, and subsequent rollback failed: ${rollbackErr instanceof Error ? rollbackErr.message : rollbackErr}`);
+    }
+    throw new Error(`Migration failed: ${migrationErr instanceof Error ? migrationErr.message : migrationErr}. Rolled back to safe state.`);
+  }
+}
+
+// VALIDATIONS SECTION
 
 function validateReadingProgressMapV2(data: unknown): Record<string, ReadingProgressV2> {
   const result: Record<string, ReadingProgressV2> = {};
@@ -287,43 +733,6 @@ function validateChapterStatusMap(data: unknown): ChapterStatusMap {
   return result;
 }
 
-// Perform idempotent migration from V1 to V2 per book
-export function migrateProgressV1ToV2() {
-  const v1Data = read(KEYS.readingV1);
-  const v2Data = read(KEYS.reading);
-
-  const v1Map = validateReadingProgressMapV1(v1Data);
-  const v2Map = validateReadingProgressMapV2(v2Data);
-
-  let changed = false;
-
-  for (const [bookId, v1Entry] of Object.entries(v1Map)) {
-    if (!v2Map[bookId]) {
-      v2Map[bookId] = {
-        bookId: v1Entry.bookId,
-        chapterNumber: v1Entry.chapterNumber,
-        progressPercent: v1Entry.progressPercent,
-        updatedAt: v1Entry.updatedAt
-      };
-      changed = true;
-    }
-  }
-
-  if (changed) {
-    write(KEYS.reading, v2Map);
-  }
-}
-
-// Perform theme migration from reader settings if new theme key does not exist
-export function migrateTheme() {
-  const currentTheme = localStorage.getItem(KEYS.theme);
-  if (!currentTheme) {
-    const oldSettings = read(KEYS.settings);
-    const settings = validateReaderSettings(oldSettings);
-    write(KEYS.theme, { themeId: settings.theme });
-  }
-}
-
 export const progressStorage = {
   keys: KEYS,
 
@@ -332,14 +741,17 @@ export const progressStorage = {
     return validateReadingProgressMapV2(read(KEYS.reading))[bookId];
   },
 
-  saveReading(value: ReadingProgressV2) {
+  saveReading(value: ReadingProgressV2): boolean {
     migrateProgressV1ToV2();
     const all = validateReadingProgressMapV2(read(KEYS.reading));
     all[value.bookId] = value;
-    write(KEYS.reading, all);
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("novel-progress"));
+    if (writeUserData(KEYS.reading, all)) {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("novel-progress"));
+      }
+      return true;
     }
+    return false;
   },
 
   getAllReading(): Record<string, ReadingProgressV2> {
@@ -351,13 +763,16 @@ export const progressStorage = {
     return validateAudioProgressMap(read(KEYS.audio))[bookId];
   },
 
-  saveAudio(value: AudioProgress) {
+  saveAudio(value: AudioProgress): boolean {
     const all = validateAudioProgressMap(read(KEYS.audio));
     all[value.bookId] = value;
-    write(KEYS.audio, all);
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("novel-progress"));
+    if (writeUserData(KEYS.audio, all)) {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("novel-progress"));
+      }
+      return true;
     }
+    return false;
   },
 
   getSettings(): ReaderSettings {
@@ -366,17 +781,31 @@ export const progressStorage = {
     return settings;
   },
 
-  saveSettings(value: ReaderSettings) {
-    write(KEYS.settings, value);
-    this.saveThemeId(value.theme);
+  saveSettings(value: ReaderSettings): boolean {
+    const oldThemeRaw = localStorage.getItem(KEYS.theme);
+    const oldSettingsRaw = localStorage.getItem(KEYS.settings);
+
+    if (!writeUserData(KEYS.settings, value)) {
+      return false;
+    }
+
+    if (!writeUserData(KEYS.theme, { themeId: value.theme })) {
+      restoreRawSnapshot(oldThemeRaw, oldSettingsRaw);
+      return false;
+    }
+
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("novel-theme"));
+    }
+    return true;
   },
 
   getPlayerSettings(): PlayerSettings {
     return validatePlayerSettings(read(KEYS.playerSettings));
   },
 
-  savePlayerSettings(value: PlayerSettings) {
-    write(KEYS.playerSettings, value);
+  savePlayerSettings(value: PlayerSettings): boolean {
+    return writeUserData(KEYS.playerSettings, value);
   },
 
   // BOOKMARKS
@@ -392,7 +821,7 @@ export const progressStorage = {
       });
   },
 
-  addBookmark(value: Bookmark) {
+  addBookmark(value: Bookmark): boolean {
     const list = validateBookmarksList(read(KEYS.bookmarks));
     const duplicate = list.some(
       b =>
@@ -402,14 +831,26 @@ export const progressStorage = {
     );
     if (!duplicate) {
       list.push(value);
-      write(KEYS.bookmarks, list);
+      if (writeUserData(KEYS.bookmarks, list)) {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new Event("novel-bookmarks-update"));
+        }
+        return true;
+      }
     }
+    return false;
   },
 
-  deleteBookmark(id: string) {
+  deleteBookmark(id: string): boolean {
     const list = validateBookmarksList(read(KEYS.bookmarks));
     const filtered = list.filter(b => b.id !== id);
-    write(KEYS.bookmarks, filtered);
+    if (writeUserData(KEYS.bookmarks, filtered)) {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("novel-bookmarks-update"));
+      }
+      return true;
+    }
+    return false;
   },
 
   // HISTORY (Recent Books)
@@ -419,7 +860,7 @@ export const progressStorage = {
     );
   },
 
-  addHistory(value: Omit<HistoryEntry, "visitedAt">) {
+  addHistory(value: Omit<HistoryEntry, "visitedAt">): boolean {
     const list = validateHistoryList(read(KEYS.history));
     const filtered = list.filter(h => h.bookId !== value.bookId);
 
@@ -435,10 +876,13 @@ export const progressStorage = {
       filtered.pop();
     }
 
-    write(KEYS.history, filtered);
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("novel-history"));
+    if (writeUserData(KEYS.history, filtered)) {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("novel-history"));
+      }
+      return true;
     }
+    return false;
   },
 
   // CHAPTER STATUS MAP
@@ -450,7 +894,7 @@ export const progressStorage = {
     return statusObj ? statusObj.status : "unread";
   },
 
-  saveChapterStatus(bookId: string, chapterNumber: number, status: "reading" | "completed") {
+  saveChapterStatus(bookId: string, chapterNumber: number, status: "reading" | "completed"): boolean {
     const all = validateChapterStatusMap(read(KEYS.chapterStates));
     if (!all[bookId]) {
       all[bookId] = {};
@@ -460,7 +904,7 @@ export const progressStorage = {
 
     // Do not downgrade completed back to reading
     if (currentStatus === "completed" && status === "reading") {
-      return;
+      return false;
     }
 
     all[bookId][chapterNumber] = {
@@ -468,7 +912,7 @@ export const progressStorage = {
       updatedAt: new Date().toISOString()
     };
 
-    write(KEYS.chapterStates, all);
+    return writeUserData(KEYS.chapterStates, all);
   },
 
   // THEME PREFERENCE
@@ -477,30 +921,47 @@ export const progressStorage = {
     const raw = localStorage.getItem(KEYS.theme);
     if (raw) {
       try {
-        const themeId = JSON.parse(raw).themeId;
-        const allowed = ["light", "warm", "dark", "midnight"];
-        if (allowed.includes(themeId)) {
+        let themeId = JSON.parse(raw).themeId;
+        const THEME_ALIASES: Record<string, string> = {
+          "old-midnight": "midnight",
+          "classic-warm": "warm"
+        };
+        if (THEME_ALIASES[themeId]) {
+          themeId = THEME_ALIASES[themeId];
+        }
+        if (Object.keys(THEMES).includes(themeId)) {
           return themeId;
         }
       } catch {
-        // Ignored, fallback below
+        // Ignored
       }
     }
-    return "light";
+    return DEFAULT_THEME.id;
   },
 
-  saveThemeId(themeId: string) {
-    const allowed = ["light", "warm", "dark", "midnight"];
-    if (allowed.includes(themeId)) {
-      write(KEYS.theme, { themeId });
-      // Keep reader settings in sync
-      const oldSettings = validateReaderSettings(read(KEYS.settings));
-      oldSettings.theme = themeId as "light" | "warm" | "dark" | "midnight";
-      write(KEYS.settings, oldSettings);
-
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new Event("novel-theme"));
-      }
+  saveThemeId(themeId: string): boolean {
+    if (!Object.keys(THEMES).includes(themeId)) {
+      return false;
     }
+
+    const oldThemeRaw = localStorage.getItem(KEYS.theme);
+    const oldSettingsRaw = localStorage.getItem(KEYS.settings);
+
+    if (!writeUserData(KEYS.theme, { themeId })) {
+      return false;
+    }
+
+    const oldSettings = validateReaderSettings(read(KEYS.settings));
+    oldSettings.theme = themeId as "light" | "warm" | "dark" | "midnight";
+
+    if (!writeUserData(KEYS.settings, oldSettings)) {
+      restoreRawSnapshot(oldThemeRaw, oldSettingsRaw);
+      return false;
+    }
+
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("novel-theme"));
+    }
+    return true;
   }
 };

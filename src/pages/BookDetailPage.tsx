@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { BookCover } from "../components/BookCover";
 import { Header } from "../components/Header";
 import { useBook, useChapters, useFirstAudioChapter } from "../hooks/useNovelData";
-import { progressStorage } from "../services/storage";
+import { progressStorage, getPersistenceMode } from "../services/storage";
 
 export function BookDetailPage() {
   const { bookSlug } = useParams();
@@ -44,9 +44,26 @@ export function BookDetailPage() {
   const total = chapterPage?.total ?? 0;
   const totalPages = Math.ceil(total / limit);
 
+  const isReadOnly = getPersistenceMode() === "read-only-future-schema";
+
   return (
     <main className="app-shell">
       <Header />
+      {isReadOnly && (
+        <div style={{
+          background: "#b91c1c",
+          color: "#ffffff",
+          padding: "12px 24px",
+          borderRadius: "4px",
+          marginBottom: "20px",
+          fontSize: "13px",
+          textAlign: "center",
+          fontWeight: "bold",
+          fontFamily: "var(--sans)"
+        }} className="future-schema-banner">
+          ⚠️ Chế độ đọc tiếp tục an toàn (Read-Only): Phát hiện dữ liệu từ phiên bản mới hơn. Mọi tiến trình đọc và cài đặt mới sẽ không được lưu để bảo toàn dữ liệu.
+        </div>
+      )}
       <section className="book-detail-hero v2-detail">
         <BookCover book={book} className="detail-cover" />
         <div className="detail-copy">

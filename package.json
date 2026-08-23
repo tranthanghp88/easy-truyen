@@ -1,6 +1,6 @@
 {
   "name": "novel-reader",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "private": true,
   "engines": {
     "node": ">=22.13.0"
@@ -12,9 +12,10 @@
     "lint": "eslint src",
     "generate:fixtures": "node scripts/generate-fixture.cjs",
     "test": "npm run test:unit",
-    "test:unit": "tsx --test tests/unit/repository.test.ts tests/unit/storage.test.ts tests/unit/theme.test.ts",
+    "test:unit": "tsx --test tests/unit/repository.test.ts tests/unit/storage.test.ts tests/unit/theme.test.ts tests/unit/migration.test.ts",
     "test:e2e": "playwright test",
-    "qa:screenshots": "node scripts/take-screenshots.js"
+    "qa:screenshots": "node scripts/take-screenshots.js",
+    "verify:spa": "node scripts/verify-spa.js"
   },
   "dependencies": {
     "react": "19.2.6",

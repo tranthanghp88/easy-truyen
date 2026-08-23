@@ -5,6 +5,8 @@ function isObject(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);
 }
 
+export const SUPPORTED_NOVEL_SCHEMA_VERSIONS = ["1.0.0"];
+
 export function validateAudioMetadata(data: unknown): AudioMetadata | undefined {
   if (data === undefined || data === null) return undefined;
   if (!isObject(data)) {
@@ -130,8 +132,8 @@ export function validateLibraryManifest(data: unknown): LibraryManifest {
   if (!isObject(data)) {
     throw new SchemaValidationError("Library manifest must be an object");
   }
-  if (data.schemaVersion !== "1.0.0") {
-    throw new SchemaValidationError("Library manifest schemaVersion must be exactly '1.0.0'");
+  if (!SUPPORTED_NOVEL_SCHEMA_VERSIONS.includes(String(data.schemaVersion))) {
+    throw new SchemaValidationError(`Library manifest schemaVersion '${data.schemaVersion}' is not supported. Supported: ${SUPPORTED_NOVEL_SCHEMA_VERSIONS.join(", ")}`);
   }
   if (!Array.isArray(data.books)) {
     throw new SchemaValidationError("Library manifest books must be an array");
@@ -143,7 +145,7 @@ export function validateLibraryManifest(data: unknown): LibraryManifest {
   }
 
   return {
-    schemaVersion: data.schemaVersion,
+    schemaVersion: data.schemaVersion as string,
     books
   };
 }
@@ -159,8 +161,8 @@ export function validateBookManifest(data: unknown): BookManifest {
   if (!isObject(data)) {
     throw new SchemaValidationError("Book manifest must be an object");
   }
-  if (data.schemaVersion !== "1.0.0") {
-    throw new SchemaValidationError("Book manifest schemaVersion must be exactly '1.0.0'");
+  if (!SUPPORTED_NOVEL_SCHEMA_VERSIONS.includes(String(data.schemaVersion))) {
+    throw new SchemaValidationError(`Book manifest schemaVersion '${data.schemaVersion}' is not supported. Supported: ${SUPPORTED_NOVEL_SCHEMA_VERSIONS.join(", ")}`);
   }
 
   const book = validateBook(data.book);
@@ -176,7 +178,7 @@ export function validateBookManifest(data: unknown): BookManifest {
   }
 
   return {
-    schemaVersion: data.schemaVersion,
+    schemaVersion: data.schemaVersion as string,
     book,
     catalogChunkSize,
     contentChunkSize
@@ -199,8 +201,8 @@ export function validateCatalogChunk(
   if (!isObject(data)) {
     throw new SchemaValidationError("Catalog chunk must be an object");
   }
-  if (data.schemaVersion !== "1.0.0") {
-    throw new SchemaValidationError("Catalog chunk schemaVersion must be exactly '1.0.0'");
+  if (!SUPPORTED_NOVEL_SCHEMA_VERSIONS.includes(String(data.schemaVersion))) {
+    throw new SchemaValidationError(`Catalog chunk schemaVersion '${data.schemaVersion}' is not supported. Supported: ${SUPPORTED_NOVEL_SCHEMA_VERSIONS.join(", ")}`);
   }
 
   const chunkNumber = Number(data.chunkNumber);
@@ -261,7 +263,7 @@ export function validateCatalogChunk(
   }
 
   return {
-    schemaVersion: data.schemaVersion,
+    schemaVersion: data.schemaVersion as string,
     chunkNumber,
     chapters
   };
@@ -282,8 +284,8 @@ export function validateChapterContentChunk(
   if (!isObject(data)) {
     throw new SchemaValidationError("Content chunk must be an object");
   }
-  if (data.schemaVersion !== "1.0.0") {
-    throw new SchemaValidationError("Content chunk schemaVersion must be exactly '1.0.0'");
+  if (!SUPPORTED_NOVEL_SCHEMA_VERSIONS.includes(String(data.schemaVersion))) {
+    throw new SchemaValidationError(`Content chunk schemaVersion '${data.schemaVersion}' is not supported. Supported: ${SUPPORTED_NOVEL_SCHEMA_VERSIONS.join(", ")}`);
   }
 
   const chunkNumber = Number(data.chunkNumber);
@@ -334,7 +336,7 @@ export function validateChapterContentChunk(
   }
 
   return {
-    schemaVersion: data.schemaVersion,
+    schemaVersion: data.schemaVersion as string,
     chunkNumber,
     chapters
   };

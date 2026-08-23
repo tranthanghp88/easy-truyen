@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Header } from "../components/Header";
 import { BookCover } from "../components/BookCover";
 import { useBooks } from "../hooks/useNovelData";
-import { progressStorage } from "../services/storage";
+import { progressStorage, getPersistenceMode } from "../services/storage";
 import type { Book, ReadingProgressV2, HistoryEntry } from "../types/models";
 
 type Filter = "all" | "reading" | "completed" | "audio";
@@ -108,9 +108,26 @@ export function LibraryPage() {
     );
   }
 
+  const isReadOnly = getPersistenceMode() === "read-only-future-schema";
+
   return (
     <main className="app-shell v2-home">
       <Header />
+      {isReadOnly && (
+        <div style={{
+          background: "#b91c1c",
+          color: "#ffffff",
+          padding: "12px 24px",
+          borderRadius: "4px",
+          marginBottom: "20px",
+          fontSize: "13px",
+          textAlign: "center",
+          fontWeight: "bold",
+          fontFamily: "var(--sans)"
+        }} className="future-schema-banner">
+          ⚠️ Chế độ đọc tiếp tục an toàn (Read-Only): Phát hiện dữ liệu từ phiên bản mới hơn. Mọi tiến trình đọc và cài đặt mới sẽ không được lưu để bảo toàn dữ liệu.
+        </div>
+      )}
       <section className="home-hero v2-hero">
         <div>
           <p className="eyebrow">THƯ VIỆN CỦA BẠN</p>

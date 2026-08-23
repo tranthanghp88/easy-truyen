@@ -59,6 +59,10 @@ export function ChapterDrawer({
   }, [book.id]);
 
   const handleBookmarkClick = (b: Bookmark) => {
+    if (b.chapterNumber > book.totalChapters) {
+      alert("Chương được đánh dấu không còn tồn tại trong sách này.");
+      return;
+    }
     // Prepare reading position so hook will restore it
     progressStorage.saveReading({
       bookId: b.bookId,
@@ -78,10 +82,9 @@ export function ChapterDrawer({
 
   const handleDeleteBookmark = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    progressStorage.deleteBookmark(id);
-    setBookmarks(progressStorage.getBookmarks(book.id));
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("novel-bookmarks-update"));
+    const success = progressStorage.deleteBookmark(id);
+    if (success) {
+      setBookmarks(progressStorage.getBookmarks(book.id));
     }
   };
 
