@@ -69,7 +69,7 @@ test.describe("Theme Registry & Contrast E2E", () => {
     // Write corrupt themeId directly in localStorage
     await page.goto("/");
     await page.evaluate(() => {
-      localStorage.setItem("novel-reader:theme:v1", JSON.stringify({ themeId: "invalid-neon-theme" }));
+      localStorage.setItem("novel-reader:anonymous:theme:v1", JSON.stringify({ themeId: "invalid-neon-theme" }));
     });
 
     // Navigate to chapter page
@@ -88,7 +88,7 @@ test.describe("Theme Registry & Contrast E2E", () => {
     // Set theme to Midnight in localStorage
     await page.goto("/");
     await page.evaluate(() => {
-      localStorage.setItem("novel-reader:theme:v1", JSON.stringify({ themeId: "midnight" }));
+      localStorage.setItem("novel-reader:anonymous:theme:v1", JSON.stringify({ themeId: "midnight" }));
     });
 
     await page.goto("/truyen/nguoi-giu-nhung-vi-sao/chuong-1");

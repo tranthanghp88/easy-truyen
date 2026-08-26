@@ -10,6 +10,7 @@ import { SignUpPage } from "./pages/SignUpPage";
 import { ForgotPasswordPage } from "./pages/ForgotPasswordPage";
 import { AuthCallbackPage } from "./pages/AuthCallbackPage";
 import { ResetPasswordPage } from "./pages/ResetPasswordPage";
+import { PersistenceScopeProvider } from "./context/PersistenceScopeProvider";
 
 function CrashTrigger(): React.JSX.Element {
   throw new Error("Triggered E2E Mock Crash");
@@ -19,7 +20,8 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AuthProvider>
-        <SpeechReaderProvider>
+        <PersistenceScopeProvider>
+          <SpeechReaderProvider>
           <Routes>
             <Route path="/" element={<LibraryPage />} />
             <Route path="/library" element={<Navigate to="/" replace />} />
@@ -35,7 +37,8 @@ export default function App() {
             )}
             <Route path="*" element={<main className="loading-page"><h1>Không tìm thấy trang</h1><a href="/">Về thư viện</a></main>} />
           </Routes>
-        </SpeechReaderProvider>
+          </SpeechReaderProvider>
+        </PersistenceScopeProvider>
       </AuthProvider>
     </ErrorBoundary>
   );

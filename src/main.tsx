@@ -5,8 +5,6 @@ import App from "./App";
 import "./styles/globals.css";
 import "./styles/production.css";
 
-import { progressStorage, initPersistence, getPersistenceMode } from "./services/storage";
-import { applyTheme } from "./themes/registry";
 import { sanitizeError } from "./components/ErrorBoundary";
 
 function renderRecoveryScreen(error: unknown) {
@@ -101,33 +99,13 @@ function renderRecoveryScreen(error: unknown) {
 }
 
 try {
-  initPersistence();
-  const mode = getPersistenceMode();
-  if (mode === "recovery") {
-    const journalRaw = localStorage.getItem("novel-reader:migration-journal:v1");
-    let errorReason = "Persistence initialization encountered a recovery lock.";
-    try {
-      if (journalRaw) {
-        const j = JSON.parse(journalRaw);
-        if (j.status === "failed") {
-          errorReason = `Migration failed permanently. Rollback key: ${j.backupKey}.`;
-        }
-      }
-    } catch {
-      // Ignored
-    }
-    renderRecoveryScreen(new Error(errorReason));
-  } else {
-    // Initialize active theme tokens
-    applyTheme(progressStorage.getThemeId());
-    createRoot(document.getElementById("root")!).render(
-      <StrictMode>
-        <BrowserRouter>
-          <App />
-        </BrowserRouter>
-      </StrictMode>
-    );
-  }
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <BrowserRouter>
+        <App />
+      </BrowserRouter>
+    </StrictMode>
+  );
 } catch (error: unknown) {
   console.error("Bootstrap failure:", error);
   renderRecoveryScreen(error);

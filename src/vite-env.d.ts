@@ -15,6 +15,7 @@ interface ImportMeta {
 }
 
 interface Window {
-  __MOCK_SUPABASE_URL__?: string;
-  __MOCK_SUPABASE_KEY__?: string;
+    __MOCK_SUPABASE_URL__?: string;
+    __MOCK_SUPABASE_KEY__?: string;
+    __MOCK_SUPABASE_DISABLED__?: boolean;
 }

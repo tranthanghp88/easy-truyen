@@ -3,6 +3,9 @@ import { test, expect } from '@playwright/test';
 const mockJwtKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1vY2siLCJyb2xlIjoiYW5vbiIsImlhdCI6MTc2MDAwMDAwMCwiZXhwIjoyMDgwMDAwMDAwfQ.signature';
 
 test.describe('Auth Foundation E2E - Config Unavailable Mode', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => { window.__MOCK_SUPABASE_DISABLED__ = true; });
+  });
   test('Should show configuration warnings on login, signup, and forgot-password if environment variables are missing', async ({ page }) => {
     // 1. Visit Login page
     await page.goto('/dang-nhap');

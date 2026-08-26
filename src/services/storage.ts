@@ -9,6 +9,7 @@ import type {
   ChapterStatusMap
 } from "../types/models";
 import { THEMES, DEFAULT_THEME } from "../themes/registry";
+import { activeStorageKey, STORAGE_DOMAINS } from "./storageScope";
 
 // Schema Version Registry
 export const CURRENT_SCHEMA_VERSIONS = {
@@ -24,40 +25,26 @@ export const CURRENT_SCHEMA_VERSIONS = {
 } as const;
 
 // Key classifications
-export const migrationSourceKeys = [
-  "novel-reader:reading-progress:v1"
-];
+export const getMigrationSourceKeys = () => [KEYS.readingV1];
 
-export const managedCurrentKeys = [
-  "novel-reader:reading-progress:v2",
-  "novel-reader:audio-progress:v1",
-  "novel-reader:speech-progress:v1",
-  "novel-reader:reader-settings:v1",
-  "novel-reader:player-settings:v1",
-  "novel-reader:bookmarks:v1",
-  "novel-reader:reading-history:v1",
-  "novel-reader:chapter-states:v1",
-  "novel-reader:theme:v1"
-];
+export const getManagedCurrentKeys = () => [KEYS.reading, KEYS.audio, KEYS.speech, KEYS.settings,
+  KEYS.playerSettings, KEYS.bookmarks, KEYS.history, KEYS.chapterStates, KEYS.theme];
 
-export const metadataKeys = [
-  "novel-reader:schema-versions:v1",
-  "novel-reader:migration-journal:v1"
-];
+export const getMetadataKeys = () => [KEYS.versions, KEYS.journal];
 
 export const KEYS = {
-  readingV1: "novel-reader:reading-progress:v1",
-  reading: "novel-reader:reading-progress:v2",
-  audio: "novel-reader:audio-progress:v1",
-  speech: "novel-reader:speech-progress:v1",
-  settings: "novel-reader:reader-settings:v1",
-  playerSettings: "novel-reader:player-settings:v1",
-  bookmarks: "novel-reader:bookmarks:v1",
-  history: "novel-reader:reading-history:v1",
-  chapterStates: "novel-reader:chapter-states:v1",
-  theme: "novel-reader:theme:v1",
-  versions: "novel-reader:schema-versions:v1",
-  journal: "novel-reader:migration-journal:v1"
+  get readingV1() { return activeStorageKey(STORAGE_DOMAINS.readingV1); },
+  get reading() { return activeStorageKey(STORAGE_DOMAINS.reading); },
+  get audio() { return activeStorageKey(STORAGE_DOMAINS.audio); },
+  get speech() { return activeStorageKey(STORAGE_DOMAINS.speech); },
+  get settings() { return activeStorageKey(STORAGE_DOMAINS.settings); },
+  get playerSettings() { return activeStorageKey(STORAGE_DOMAINS.playerSettings); },
+  get bookmarks() { return activeStorageKey(STORAGE_DOMAINS.bookmarks); },
+  get history() { return activeStorageKey(STORAGE_DOMAINS.history); },
+  get chapterStates() { return activeStorageKey(STORAGE_DOMAINS.chapterStates); },
+  get theme() { return activeStorageKey(STORAGE_DOMAINS.theme); },
+  get versions() { return activeStorageKey(STORAGE_DOMAINS.versions); },
+  get journal() { return activeStorageKey(STORAGE_DOMAINS.journal); },
 } as const;
 
 export type PersistenceMode = "read-write" | "read-only-future-schema" | "recovery";
@@ -173,12 +160,12 @@ export function createBackupEnvelope(activeJournalBackupKey?: string): { backupK
   const backup: Record<string, string | null> = {};
 
   // Backup managed keys
-  for (const key of managedCurrentKeys) {
+  for (const key of getManagedCurrentKeys()) {
     backup[key] = localStorage.getItem(key);
   }
 
   // Backup source keys if present
-  for (const key of migrationSourceKeys) {
+  for (const key of getMigrationSourceKeys()) {
     backup[key] = localStorage.getItem(key);
   }
 

@@ -45,7 +45,7 @@ test.describe("Device speech reader", () => {
     });
     await expect(page.locator('[data-paragraph-index="1"]')).toHaveClass(/speech-current/);
 
-    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("novel-reader:speech-progress:v1") || "{}"));
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("novel-reader:anonymous:speech-progress:v1") || "{}"));
     expect(saved.stars.chapterNumber).toBe(1);
     expect(saved.stars.paragraphIndex).toBe(1);
 

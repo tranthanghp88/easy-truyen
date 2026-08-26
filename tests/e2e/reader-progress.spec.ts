@@ -26,7 +26,7 @@ test.describe("Reading Progress V2 & Restoration E2E", () => {
 
     // Retrieve storage value from page context
     const storageValue = await page.evaluate(() => {
-      return localStorage.getItem("novel-reader:reading-progress:v2");
+      return localStorage.getItem("novel-reader:anonymous:reading-progress:v2");
     });
     expect(storageValue).not.toBeNull();
 
@@ -59,7 +59,7 @@ test.describe("Reading Progress V2 & Restoration E2E", () => {
     // Clear and set V2 storage directly
     await page.evaluate(() => {
       localStorage.clear();
-      localStorage.setItem("novel-reader:reading-progress:v2", JSON.stringify({
+      localStorage.setItem("novel-reader:anonymous:reading-progress:v2", JSON.stringify({
         stars: {
           bookId: "stars",
           chapterNumber: 1,

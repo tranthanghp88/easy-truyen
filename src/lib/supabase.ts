@@ -1,11 +1,12 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 const getEnvUrl = (): string | undefined => {
+  if (typeof import.meta.env !== 'undefined' && import.meta.env.DEV && typeof window !== 'undefined') {
+    if (window.__MOCK_SUPABASE_DISABLED__) return undefined;
+    if (window.__MOCK_SUPABASE_URL__) return window.__MOCK_SUPABASE_URL__;
+  }
   if (typeof import.meta.env !== 'undefined' && import.meta.env.VITE_SUPABASE_URL) {
     return import.meta.env.VITE_SUPABASE_URL;
-  }
-  if (typeof import.meta.env !== 'undefined' && import.meta.env.DEV && typeof window !== 'undefined' && window.__MOCK_SUPABASE_URL__) {
-    return window.__MOCK_SUPABASE_URL__;
   }
   if (typeof process !== 'undefined') {
     return process.env.VITE_SUPABASE_URL;
@@ -14,11 +15,12 @@ const getEnvUrl = (): string | undefined => {
 };
 
 const getEnvKey = (): string | undefined => {
+  if (typeof import.meta.env !== 'undefined' && import.meta.env.DEV && typeof window !== 'undefined') {
+    if (window.__MOCK_SUPABASE_DISABLED__) return undefined;
+    if (window.__MOCK_SUPABASE_KEY__) return window.__MOCK_SUPABASE_KEY__;
+  }
   if (typeof import.meta.env !== 'undefined' && (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? import.meta.env.VITE_SUPABASE_ANON_KEY)) {
     return import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? import.meta.env.VITE_SUPABASE_ANON_KEY;
-  }
-  if (typeof import.meta.env !== 'undefined' && import.meta.env.DEV && typeof window !== 'undefined' && window.__MOCK_SUPABASE_KEY__) {
-    return window.__MOCK_SUPABASE_KEY__;
   }
   if (typeof process !== 'undefined') {
     return process.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? process.env.VITE_SUPABASE_ANON_KEY;
