@@ -1,0 +1,248 @@
+import { test } from "node:test";
+import assert from "node:assert";
+import { setStorageScope } from "../../src/services/storageScope";
+import { SyncLeaseManager } from "../../src/services/syncLease";
+import { syncOutbox } from "../../src/services/syncOutbox";
+import { SyncEngine } from "../../src/services/syncEngine";
+import type { SyncMutation, SyncTransport, SyncTransportResult } from "../../src/services/syncTypes";
+
+// Mock localStorage for Node test environment
+const mockLocalStorage: Record<string, string> = {};
+global.localStorage = {
+  length: 0,
+  clear: () => {
+    for (const key of Object.keys(mockLocalStorage)) delete mockLocalStorage[key];
+    (global.localStorage as any).length = 0;
+  },
+  getItem: (key: string) => mockLocalStorage[key] || null,
+  key: (index: number) => Object.keys(mockLocalStorage)[index] || null,
+  removeItem: (key: string) => {
+    delete mockLocalStorage[key];
+    (global.localStorage as any).length = Object.keys(mockLocalStorage).length;
+  },
+  setItem: (key: string, value: string) => {
+    mockLocalStorage[key] = value;
+    (global.localStorage as any).length = Object.keys(mockLocalStorage).length;
+  },
+} as any;
+
+// Mock window events
+global.window = {
+  addEventListener: () => {},
+  removeEventListener: () => {},
+} as any;
+
+class MockTransport implements SyncTransport {
+  public response: SyncTransportResult = { status: "applied" };
+  public shouldFail = false;
+  public failStatus: number | string = 500;
+  public failHeaders = new Map();
+  public sentMutations: SyncMutation[] = [];
+
+  public supports(domain: string): boolean {
+    return true;
+  }
+
+  public async send(mutation: SyncMutation, signal: AbortSignal): Promise<SyncTransportResult> {
+    this.sentMutations.push(mutation);
+    if (this.shouldFail) {
+      const err: any = new Error("Mock Transport Error");
+      err.status = this.failStatus;
+      err.headers = this.failHeaders;
+      throw err;
+    }
+    return this.response;
+  }
+}
+
+test("Engine - processes mutation successfully", async () => {
+  localStorage.clear();
+  setStorageScope({ kind: "user", userId: "user_123" });
+  await syncOutbox.initialize("user_123");
+
+  const lease = new SyncLeaseManager("user_123", "tab-1");
+  await lease.acquire();
+
+  const transport = new MockTransport();
+
+  const mutation: Omit<SyncMutation, "status" | "retryCount" | "nextRetryAt"> = {
+    formatVersion: 1,
+    mutationId: "550e8400-e29b-41d4-a716-446655440001",
+    userId: "user_123",
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    domain: "bookmark",
+    entityKey: "book1",
+    operation: "upsert",
+    payload: { id: "b1", note: "some note" },
+    baseServerRevision: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  await syncOutbox.enqueue("user_123", "tab-1", mutation as any);
+
+  let statusHistory: string[] = [];
+  const engine = new SyncEngine({
+    userId: "user_123",
+    tabId: "tab-1",
+    outbox: syncOutbox,
+    lease,
+    transport,
+    scheduler: {
+      setTimeout: (cb: () => void) => {
+        return setTimeout(cb, 0);
+      },
+      clearTimeout: (timer: any) => {
+        clearTimeout(timer);
+      },
+    },
+    statusListener: (status) => {
+      statusHistory.push(status);
+    },
+  });
+
+  await engine.start();
+
+  // Wait for the asynchronous engine loop to execute
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  // Verify transport received mutation
+  assert.strictEqual(transport.sentMutations.length, 1);
+  assert.strictEqual(transport.sentMutations[0].mutationId, mutation.mutationId);
+
+  // Outbox should be acknowledged and cleared
+  const cleared = await syncOutbox.get("user_123", mutation.mutationId);
+  assert.strictEqual(cleared, undefined);
+
+  engine.stop();
+  lease.release();
+});
+
+test("Engine - schedules retry on transient server error", async () => {
+  localStorage.clear();
+  setStorageScope({ kind: "user", userId: "user_123" });
+  await syncOutbox.initialize("user_123");
+
+  const lease = new SyncLeaseManager("user_123", "tab-1");
+  await lease.acquire();
+
+  const transport = new MockTransport();
+  transport.shouldFail = true;
+  transport.failStatus = 502; // Transient
+
+  const mutation: Omit<SyncMutation, "status" | "retryCount" | "nextRetryAt"> = {
+    formatVersion: 1,
+    mutationId: "550e8400-e29b-41d4-a716-446655440001",
+    userId: "user_123",
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    domain: "bookmark",
+    entityKey: "book1",
+    operation: "upsert",
+    payload: { id: "b1" },
+    baseServerRevision: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  await syncOutbox.enqueue("user_123", "tab-1", mutation as any);
+
+  let nextRetryDelayMs = 0;
+  const engine = new SyncEngine({
+    userId: "user_123",
+    tabId: "tab-1",
+    outbox: syncOutbox,
+    lease,
+    transport,
+    random: () => 0.5, // Predictable jitter
+    scheduler: {
+      setTimeout: (cb: () => void, ms: number) => {
+        if (ms === 0) {
+          return setTimeout(cb, 0);
+        } else {
+          nextRetryDelayMs = ms;
+          return 1;
+        }
+      },
+      clearTimeout: (timer: any) => {
+        clearTimeout(timer);
+      },
+    },
+  });
+
+  await engine.start();
+
+  // Wait for the asynchronous engine loop to execute and retry to be scheduled
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  // Verify mutation is still in queue, status returned to pending, retryCount incremented
+  const retrying = await syncOutbox.get("user_123", mutation.mutationId);
+  assert.ok(retrying);
+  assert.strictEqual(retrying?.status, "pending");
+  assert.strictEqual(retrying?.retryCount, 1);
+  assert.ok(retrying?.nextRetryAt);
+
+  // Validate backoff delay
+  assert.ok(nextRetryDelayMs > 0);
+
+  engine.stop();
+  lease.release();
+});
+
+test("Engine - blocks mutation and isolates on permanent error", async () => {
+  localStorage.clear();
+  setStorageScope({ kind: "user", userId: "user_123" });
+  await syncOutbox.initialize("user_123");
+
+  const lease = new SyncLeaseManager("user_123", "tab-1");
+  await lease.acquire();
+
+  const transport = new MockTransport();
+  transport.shouldFail = true;
+  transport.failStatus = 400; // Permanent error code
+
+  const mutation: Omit<SyncMutation, "status" | "retryCount" | "nextRetryAt"> = {
+    formatVersion: 1,
+    mutationId: "550e8400-e29b-41d4-a716-446655440001",
+    userId: "user_123",
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    domain: "bookmark",
+    entityKey: "book1",
+    operation: "upsert",
+    payload: { id: "b1" },
+    baseServerRevision: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  await syncOutbox.enqueue("user_123", "tab-1", mutation as any);
+
+  const engine = new SyncEngine({
+    userId: "user_123",
+    tabId: "tab-1",
+    outbox: syncOutbox,
+    lease,
+    transport,
+    scheduler: {
+      setTimeout: (cb: () => void) => {
+        return setTimeout(cb, 0);
+      },
+      clearTimeout: (timer: any) => {
+        clearTimeout(timer);
+      },
+    },
+  });
+
+  await engine.start();
+
+  // Wait for the asynchronous engine loop to execute
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  // Verify mutation is blocked
+  const blocked = await syncOutbox.get("user_123", mutation.mutationId);
+  assert.ok(blocked);
+  assert.strictEqual(blocked?.status, "blocked");
+  assert.strictEqual(blocked?.blockedReason, "permanent-error");
+
+  engine.stop();
+  lease.release();
+});

@@ -1,0 +1,179 @@
+import { buildProcessingLeaseKey } from "./storageScope";
+import type { SyncLease } from "./syncTypes";
+
+const HEARTBEAT_INTERVAL_MS = 5000;
+const LEASE_DURATION_MS = 20000;
+
+export class SyncLeaseManager {
+  private tabId: string;
+  private leaseKey: string;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private onLeaseLost: (() => void) | null = null;
+  private active = false;
+
+  constructor(userId: string, tabId: string, onLeaseLost?: () => void) {
+    this.tabId = tabId;
+    this.leaseKey = buildProcessingLeaseKey(userId);
+    if (onLeaseLost) this.onLeaseLost = onLeaseLost;
+
+    this.handleVisibilityChange = this.handleVisibilityChange.bind(this);
+  }
+
+  public async acquire(): Promise<boolean> {
+    const raw = localStorage.getItem(this.leaseKey);
+    let canAcquire = false;
+
+    if (!raw) {
+      canAcquire = true;
+    } else {
+      try {
+        const lease = JSON.parse(raw) as SyncLease;
+        if (
+          lease.formatVersion !== 1 ||
+          typeof lease.ownerTabId !== "string" ||
+          Date.now() > Date.parse(lease.expiresAt)
+        ) {
+          canAcquire = true;
+        } else if (lease.ownerTabId === this.tabId) {
+          canAcquire = true; // Already owned
+        }
+      } catch {
+        canAcquire = true;
+      }
+    }
+
+    if (!canAcquire) return false;
+
+    const now = Date.now();
+    const lease: SyncLease = {
+      formatVersion: 1,
+      ownerTabId: this.tabId,
+      acquiredAt: new Date(now).toISOString(),
+      heartbeatAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + LEASE_DURATION_MS).toISOString(),
+    };
+
+    localStorage.setItem(this.leaseKey, JSON.stringify(lease));
+
+    // Read-back verification
+    try {
+      const readBack = JSON.parse(localStorage.getItem(this.leaseKey) || "{}") as SyncLease;
+      if (readBack.ownerTabId === this.tabId) {
+        this.active = true;
+        this.startHeartbeat();
+        this.registerEvents();
+        return true;
+      }
+    } catch { /* ignore */ }
+
+    return false;
+  }
+
+  public hasLease(): boolean {
+    if (!this.active) return false;
+    const raw = localStorage.getItem(this.leaseKey);
+    if (!raw) return false;
+    try {
+      const lease = JSON.parse(raw) as SyncLease;
+      const valid =
+        lease.formatVersion === 1 &&
+        lease.ownerTabId === this.tabId &&
+        Date.now() <= Date.parse(lease.expiresAt);
+      if (!valid) {
+        this.handleLeaseLost();
+      }
+      return valid;
+    } catch {
+      this.handleLeaseLost();
+      return false;
+    }
+  }
+
+  public release(): void {
+    this.active = false;
+    this.stopHeartbeat();
+    this.unregisterEvents();
+    
+    // Only release if we actually own it
+    const raw = localStorage.getItem(this.leaseKey);
+    if (raw) {
+      try {
+        const lease = JSON.parse(raw) as SyncLease;
+        if (lease.ownerTabId === this.tabId) {
+          localStorage.removeItem(this.leaseKey);
+        }
+      } catch { /* ignored */ }
+    }
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      if (!this.active) return;
+      this.sendHeartbeat();
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  private sendHeartbeat(): void {
+    const raw = localStorage.getItem(this.leaseKey);
+    if (!raw) {
+      this.handleLeaseLost();
+      return;
+    }
+
+    try {
+      const lease = JSON.parse(raw) as SyncLease;
+      if (lease.ownerTabId !== this.tabId) {
+        this.handleLeaseLost();
+        return;
+      }
+
+      const now = Date.now();
+      lease.heartbeatAt = new Date(now).toISOString();
+      lease.expiresAt = new Date(now + LEASE_DURATION_MS).toISOString();
+      localStorage.setItem(this.leaseKey, JSON.stringify(lease));
+    } catch {
+      this.handleLeaseLost();
+    }
+  }
+
+  private handleLeaseLost(): void {
+    if (this.active) {
+      this.active = false;
+      this.stopHeartbeat();
+      this.unregisterEvents();
+      if (this.onLeaseLost) {
+        this.onLeaseLost();
+      }
+    }
+  }
+
+  private registerEvents(): void {
+    if (typeof window !== "undefined") {
+      if (typeof document !== "undefined") document.addEventListener("visibilitychange", this.handleVisibilityChange);
+      window.addEventListener("focus", this.handleVisibilityChange);
+    }
+  }
+
+  private unregisterEvents(): void {
+    if (typeof window !== "undefined") {
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", this.handleVisibilityChange);
+      window.removeEventListener("focus", this.handleVisibilityChange);
+    }
+  }
+
+  private handleVisibilityChange(): void {
+    if (!this.active) return;
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      // Tab returned to foreground - verify lease immediately
+      this.hasLease();
+    }
+  }
+}

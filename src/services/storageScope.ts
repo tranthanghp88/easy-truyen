@@ -63,3 +63,29 @@ export const USER_DATA_DOMAINS: StorageDomain[] = [
   STORAGE_DOMAINS.journal,
 ];
 
+export function buildOutboxMetadataKey(userId: string): string {
+  if (!isValidUserId(userId)) throw new Error("Invalid storage user id");
+  return `novel-reader:user:${userId}:sync-outbox:v1`;
+}
+
+export function buildMutationKey(userId: string, mutationId: string): string {
+  if (!isValidUserId(userId)) throw new Error("Invalid storage user id");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(mutationId)) throw new Error("Invalid mutation id");
+  return `novel-reader:user:${userId}:sync-outbox:v1:mutation:${mutationId}`;
+}
+
+export function buildTransactionKey(userId: string, transactionId: string): string {
+  if (!isValidUserId(userId)) throw new Error("Invalid storage user id");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(transactionId)) throw new Error("Invalid transaction id");
+  return `novel-reader:user:${userId}:sync-transaction:v1:${transactionId}`;
+}
+
+export function buildProcessingLeaseKey(userId: string): string {
+  if (!isValidUserId(userId)) throw new Error("Invalid storage user id");
+  return `novel-reader:user:${userId}:sync-lease:v1`;
+}
+
+export function buildWriteLeaseKey(userId: string): string {
+  if (!isValidUserId(userId)) throw new Error("Invalid storage user id");
+  return `novel-reader:user:${userId}:sync-write-lock:v1`;
+}

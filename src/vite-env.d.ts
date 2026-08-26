@@ -1,5 +1,19 @@
 /// <reference types="vite/client" />
 
+import type { SyncTransport } from "./services/syncTypes";
+
+declare global {
+  interface Window {
+    __E2E_MODE__?: boolean;
+    __E2E_SYNC_TRANSPORT__?: SyncTransport;
+    __commitLocalAndEnqueue?: typeof import("./services/syncTransaction").commitLocalAndEnqueue;
+    __recoverInterruptedTransactions?: typeof import("./services/syncTransaction").recoverInterruptedTransactions;
+    __MOCK_SUPABASE_URL__?: string;
+    __MOCK_SUPABASE_KEY__?: string;
+    __MOCK_SUPABASE_DISABLED__?: boolean;
+  }
+}
+
 interface ImportMetaEnv {
   readonly VITE_APP_VERSION: string;
   readonly VITE_BUILD_TIME: string;
@@ -12,10 +26,4 @@ interface ImportMetaEnv {
 
 interface ImportMeta {
   readonly env: ImportMetaEnv;
-}
-
-interface Window {
-    __MOCK_SUPABASE_URL__?: string;
-    __MOCK_SUPABASE_KEY__?: string;
-    __MOCK_SUPABASE_DISABLED__?: boolean;
 }

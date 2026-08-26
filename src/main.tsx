@@ -7,6 +7,10 @@ import "./styles/production.css";
 
 import { sanitizeError } from "./components/ErrorBoundary";
 
+if (import.meta.env.DEV && window.__E2E_MODE__ === true) {
+  void import("./testing/e2eSyncBridge").then(({ installE2eSyncBridge }) => installE2eSyncBridge());
+}
+
 function renderRecoveryScreen(error: unknown) {
   const container = document.getElementById("root");
   if (!container) return;
