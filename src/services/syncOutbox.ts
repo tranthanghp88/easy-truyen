@@ -50,13 +50,24 @@ function assertMetadata(userId: string): void {
   if (!raw) throw new Error("Outbox not initialized for user");
   try {
     const value: unknown = JSON.parse(raw);
-    if (typeof value !== "object" || value === null ||
-        (value as { formatVersion?: unknown }).formatVersion !== 1 ||
-        typeof (value as { createdAt?: unknown }).createdAt !== "string" ||
-        !Number.isFinite(Date.parse((value as { createdAt: string }).createdAt))) {
+    if (typeof value !== "object" || value === null) throw new Error("invalid");
+
+    const version = (value as { formatVersion?: unknown }).formatVersion;
+    if (typeof version === "number" && version > 1) {
+      throw new Error("future-format-version");
+    }
+
+    if (
+      version !== 1 ||
+      typeof (value as { createdAt?: unknown }).createdAt !== "string" ||
+      !Number.isFinite(Date.parse((value as { createdAt: string }).createdAt))
+    ) {
       throw new Error("invalid");
     }
-  } catch {
+  } catch (err: unknown) {
+    if (err instanceof Error && err.message === "future-format-version") {
+      throw new Error("Outbox queue is locked: future schema version detected");
+    }
     throw new Error("Outbox metadata is corrupted");
   }
 }
@@ -87,6 +98,28 @@ function readValid(userId: string, mutationId: string): SyncMutation | undefined
 function notify(userId: string, mutationId?: string): void {
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent !== "undefined") {
     window.dispatchEvent(new CustomEvent("sync-outbox-changed", { detail: { userId, mutationId } }));
+  }
+
+  if (typeof window !== "undefined") {
+    const msg = {
+      type: "outbox-changed",
+      userId,
+      mutationId,
+      timestamp: new Date().toISOString(),
+    };
+
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        const bc = new BroadcastChannel(`novel-reader:sync-channel:${userId}`);
+        bc.postMessage(msg);
+        bc.close();
+      } catch { /* ignored */ }
+    }
+
+    try {
+      localStorage.setItem(`novel-reader:sync-event-trigger:${userId}`, JSON.stringify(msg));
+      localStorage.removeItem(`novel-reader:sync-event-trigger:${userId}`);
+    } catch { /* ignored */ }
   }
 }
 

@@ -14,6 +14,7 @@ export async function acquireWriteLock<T>(
 
   // Try Web Locks API first
   if (
+    typeof window !== "undefined" &&
     typeof navigator !== "undefined" &&
     navigator.locks &&
     typeof navigator.locks.request === "function"

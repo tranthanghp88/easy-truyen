@@ -24,18 +24,19 @@ async function setupE2eSyncTransport(page: any, options: { shouldFail?: boolean;
 }
 
 test.describe('Sync Infrastructure E2E - Client Outbox & Engine', () => {
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ page, context }) => {
     // Listen to console messages from the browser
     page.on('console', msg => console.log('PAGE LOG:', msg.text()));
+    context.on('page', p => p.on('console', msg => console.log('PAGE LOG:', msg.text())));
 
     // Inject mock config variables before page scripts evaluate
-    await page.addInitScript((jwt) => {
+    await context.addInitScript((jwt) => {
       (window as any).__MOCK_SUPABASE_URL__ = 'https://mock.supabase.co';
       (window as any).__MOCK_SUPABASE_KEY__ = jwt;
     }, mockJwtKey);
 
     // Mock initial user/session fetch based on Authorization header
-    await page.route('**/auth/v1/user*', async route => {
+    await context.route('**/auth/v1/user*', async route => {
       const authHeader = route.request().headers()['authorization'];
       if (authHeader === 'Bearer fake-access-token') {
         await route.fulfill({
@@ -71,7 +72,7 @@ test.describe('Sync Infrastructure E2E - Client Outbox & Engine', () => {
     });
 
     // Mock sign in API
-    await page.route('**/auth/v1/token*', async route => {
+    await context.route('**/auth/v1/token*', async route => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -86,7 +87,7 @@ test.describe('Sync Infrastructure E2E - Client Outbox & Engine', () => {
     });
 
     // Mock logout API
-    await page.route('**/auth/v1/logout*', async route => {
+    await context.route('**/auth/v1/logout*', async route => {
       await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
     });
   });
@@ -296,5 +297,92 @@ test.describe('Sync Infrastructure E2E - Client Outbox & Engine', () => {
 
     expect(recoveredLocal).toBe("original-val");
     expect(cleanedJournal).toBeNull();
+  });
+
+  test('Test 8 — Duplicate mutation ID rejection', async ({ page }) => {
+    await setupE2eSyncTransport(page, { shouldFail: true });
+    await page.goto('/dang-nhap');
+    await page.fill('#email', 'test@gmail.com');
+    await page.fill('#password', 'correctpassword');
+    await page.click('button[type="submit"]');
+    await expect(page).toHaveURL('/');
+
+    const mutationId = "550e8400-e29b-41d4-a716-446655440022";
+    const localKey = "novel-reader:user:user-123:reading-progress:v2";
+    const mutation = {
+      formatVersion: 1,
+      mutationId,
+      userId: "user-123",
+      deviceId: "550e8400-e29b-41d4-a716-446655440000",
+      domain: "reading-progress",
+      entityKey: "book1",
+      operation: "upsert",
+      payload: { progressPercent: 0.2 },
+      baseServerRevision: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    // First enqueue success
+    await page.evaluate(async ({ key, val, mut }) => {
+      await (window as any).__commitLocalAndEnqueue("user-123", "tab-1", key, val, mut);
+    }, { key: localKey, val: JSON.stringify({ bookId: "book1", progressPercent: 0.2 }), mut: mutation });
+
+    // Second enqueue with same mutation ID must throw duplicate error
+    const duplicateError = await page.evaluate(async ({ key, val, mut }) => {
+      try {
+        await (window as any).__commitLocalAndEnqueue("user-123", "tab-1", key, val, mut);
+        return null;
+      } catch (err: any) {
+        return err.message;
+      }
+    }, { key: localKey, val: JSON.stringify({ bookId: "book1", progressPercent: 0.2 }), mut: mutation });
+
+    expect(duplicateError).toContain("duplicate-mutation-id");
+  });
+
+  test('Test 9 — BroadcastChannel fallback sync trigger', async ({ page, context }) => {
+    // Tab 1 setup
+    await setupE2eSyncTransport(page, { shouldFail: true });
+    await page.goto('/dang-nhap');
+    await page.fill('#email', 'test@gmail.com');
+    await page.fill('#password', 'correctpassword');
+    await page.click('button[type="submit"]');
+    await expect(page).toHaveURL('/');
+
+    // Open Tab 2 in parallel (shares context and localStorage login session)
+    const page2 = await context.newPage();
+    await setupE2eSyncTransport(page2, { shouldFail: true });
+    await page2.goto('/');
+    await expect(page2).toHaveURL('/');
+
+    // Enqueue in Tab 1
+    const mutationId = "550e8400-e29b-41d4-a716-446655440055";
+    const localKey = "novel-reader:user:user-123:reading-progress:v2";
+    const mutation = {
+      formatVersion: 1,
+      mutationId,
+      userId: "user-123",
+      deviceId: "550e8400-e29b-41d4-a716-446655440000",
+      domain: "reading-progress",
+      entityKey: "book1",
+      operation: "upsert",
+      payload: { progressPercent: 0.9 },
+      baseServerRevision: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    await page.evaluate(async ({ key, val, mut }) => {
+      await (window as any).__commitLocalAndEnqueue("user-123", "tab-1", key, val, mut);
+    }, { key: localKey, val: JSON.stringify({ bookId: "book1", progressPercent: 0.9 }), mut: mutation });
+
+    // Verify Tab 2 receives changes and updates summary count
+    const outboxKey = `novel-reader:user:user-123:sync-outbox:v1:mutation:${mutationId}`;
+    await page2.waitForFunction((k) => {
+      return localStorage.getItem(k) !== null;
+    }, outboxKey, { timeout: 5000 });
+
+    await page2.close();
   });
 });

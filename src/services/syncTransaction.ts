@@ -51,6 +51,14 @@ export function validateLocalKeyNamespace(userId: string, key: string): void {
   if (!allowed.has(key)) throw new Error("Key is not an approved user data domain");
 }
 
+function writeAndVerifyJournal(journalKey: string, journal: LocalSyncTransactionJournal): void {
+  const serialized = JSON.stringify(journal);
+  localStorage.setItem(journalKey, serialized);
+  if (localStorage.getItem(journalKey) !== serialized) {
+    throw new Error("Journal write verification failed");
+  }
+}
+
 export async function commitLocalAndEnqueue(
   userId: string,
   tabId: string,
@@ -93,15 +101,9 @@ export async function commitLocalAndEnqueue(
       updatedAt: new Date().toISOString(),
     };
 
-    const serializedJournal = JSON.stringify(journal);
-
     // 3. Speculative write to verify capacity limits
     try {
-      localStorage.setItem(journalKey, serializedJournal);
-      const readBack = localStorage.getItem(journalKey);
-      if (readBack !== serializedJournal) {
-        throw new Error("Verification failure");
-      }
+      writeAndVerifyJournal(journalKey, journal);
     } catch {
       localStorage.removeItem(journalKey);
       throw new Error("transaction-backup-capacity-exceeded");
@@ -125,13 +127,31 @@ export async function commitLocalAndEnqueue(
     }
 
     // Update journal to local-written stage
-    journal.stage = "local-written";
-    journal.updatedAt = new Date().toISOString();
-    localStorage.setItem(journalKey, JSON.stringify(journal));
+    try {
+      journal.stage = "local-written";
+      journal.updatedAt = new Date().toISOString();
+      writeAndVerifyJournal(journalKey, journal);
+    } catch (err) {
+      // If updating journal to local-written fails, rollback local write
+      if (beforeRaw === null) localStorage.removeItem(localKey);
+      else localStorage.setItem(localKey, beforeRaw);
+      localStorage.removeItem(journalKey);
+      throw err;
+    }
 
     // 5. Enqueue mutation
     try {
       await enqueueInternal(userId, mutationInput);
+
+      // Post-write verification of both local and mutation
+      const postLocal = localStorage.getItem(localKey);
+      if (calculateChecksum(postLocal) !== afterRawChecksum) {
+        throw new Error("Local post-write verification mismatch");
+      }
+      const postMutation = readVerifiedMutation(userId, mutationInput.mutationId);
+      if (!postMutation) {
+        throw new Error("Mutation post-write verification mismatch");
+      }
     } catch (error: unknown) {
       // Outbox enqueue failed -> perform local rollback
       try {
@@ -155,14 +175,24 @@ export async function commitLocalAndEnqueue(
     }
 
     // Update journal to outbox-written stage
-    journal.stage = "outbox-written";
-    journal.updatedAt = new Date().toISOString();
-    localStorage.setItem(journalKey, JSON.stringify(journal));
+    try {
+      journal.stage = "outbox-written";
+      journal.updatedAt = new Date().toISOString();
+      writeAndVerifyJournal(journalKey, journal);
+    } catch {
+      setPersistenceMode("recovery");
+      throw new Error("Journal write failed at outbox-written stage. Downgraded to recovery.");
+    }
 
     // 6. Complete stage
-    journal.stage = "completed";
-    journal.updatedAt = new Date().toISOString();
-    localStorage.setItem(journalKey, JSON.stringify(journal));
+    try {
+      journal.stage = "completed";
+      journal.updatedAt = new Date().toISOString();
+      writeAndVerifyJournal(journalKey, journal);
+    } catch {
+      setPersistenceMode("recovery");
+      throw new Error("Journal write failed at completed stage. Downgraded to recovery.");
+    }
 
     // 7. Clean up journal
     localStorage.removeItem(journalKey);
@@ -187,8 +217,12 @@ export async function recoverInterruptedTransactions(userId: string, tabId: stri
 
       try {
         const journal = JSON.parse(raw) as LocalSyncTransactionJournal;
-        if (journal.formatVersion !== 1 || journal.userId !== userId ||
-            buildTransactionKey(userId, journal.transactionId) !== key || journal.mutationId !== journal.transactionId) {
+        if (
+          journal.formatVersion !== 1 ||
+          journal.userId !== userId ||
+          buildTransactionKey(userId, journal.transactionId) !== key ||
+          journal.mutationId !== journal.transactionId
+        ) {
           throw new Error("Invalid transaction journal");
         }
         validateLocalKeyNamespace(userId, journal.localKey);
@@ -207,12 +241,17 @@ export async function recoverInterruptedTransactions(userId: string, tabId: stri
           if (!mutation) {
             // Mutation doesn't exist -> Rollback local to original state
             restoreAndVerify(journal.localKey, journal.beforeRaw);
-          } else if (calculateChecksum(localStorage.getItem(journal.localKey)) !== journal.afterRawChecksum) {
-            throw new Error("Transaction checksum mismatch during recovery");
+            localStorage.removeItem(key);
+          } else {
+            // Mutation exists -> Validate local matches checksum
+            const localVal = localStorage.getItem(journal.localKey);
+            if (calculateChecksum(localVal) !== journal.afterRawChecksum) {
+              throw new Error("Transaction local value checksum mismatch during local-written recovery");
+            }
+            localStorage.removeItem(key);
           }
-          localStorage.removeItem(key);
         } else if (journal.stage === "outbox-written" || journal.stage === "completed") {
-          // Check checksums
+          // Check checksums and verify mutation exists and is valid
           const localVal = localStorage.getItem(journal.localKey);
           const localChecksum = calculateChecksum(localVal);
           const mutation = readVerifiedMutation(userId, journal.mutationId);
@@ -222,7 +261,6 @@ export async function recoverInterruptedTransactions(userId: string, tabId: stri
             localStorage.removeItem(key);
           } else {
             // Unrecoverable state -> Downgrade to recovery mode
-            setPersistenceMode("recovery");
             throw new Error("Transaction verification mismatch during recovery");
           }
         }

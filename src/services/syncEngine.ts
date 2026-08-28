@@ -169,7 +169,13 @@ export class SyncEngine {
 
     // Process first available mutation
     const mutation = filtered[0];
-    await this.processMutation(mutation, genId);
+    try {
+      await this.processMutation(mutation, genId);
+    } catch (err) {
+      console.error("Critical error in engine loop:", err);
+      this.updateStatus("error");
+      this.scheduleNextLoop(5000);
+    }
   }
 
   private async processMutation(mutation: SyncMutation, genId: number): Promise<void> {
@@ -220,6 +226,9 @@ export class SyncEngine {
       }
     } catch (caught: unknown) {
       if (!this.active || genId !== this.generationId) return;
+      if (!this.lease.hasLease()) return;
+      const current = await this.outbox.get(this.userId, mutation.mutationId);
+      if (!current || current.status !== "syncing") return;
 
       const err = caught instanceof Error ? caught : new Error("sync-transport-error");
       const details = caught as { status?: unknown; headers?: Headers | Record<string, string> };
@@ -241,10 +250,16 @@ export class SyncEngine {
       }
 
       // Check for Permanent Errors
-      const errorCode = typeof details.status === "number" ? String(details.status) : "transport-error";
+      let errorCode = "transport-error";
+      if (typeof details.status === "number") {
+        errorCode = String(details.status);
+      } else if (err.name === "TypeError" || err.message === "Failed to fetch") {
+        errorCode = "network";
+      }
+
       if (isPermanentError(typeof details.status === "number" ? details.status : errorCode)) {
         this.blockedEntities.add(entityKey);
-        await this.outbox.block(this.userId, this.tabId, mutation.mutationId, "permanent-error", String(errorCode));
+        await this.outbox.block(this.userId, this.tabId, mutation.mutationId, "permanent-error", errorCode);
         this.updateStatus("blocked");
         this.scheduleNextLoop(0);
         return;
@@ -261,7 +276,7 @@ export class SyncEngine {
       const delayMs = parsedRetryAfterMs !== null ? parsedRetryAfterMs : nextDelayMs;
 
       const nextRetryDate = new Date(this.clock.now().getTime() + delayMs).toISOString();
-      await this.outbox.scheduleRetry(this.userId, this.tabId, mutation.mutationId, String(errorCode), nextRetryDate);
+      await this.outbox.scheduleRetry(this.userId, this.tabId, mutation.mutationId, errorCode, nextRetryDate);
 
       this.updateStatus("retry-wait");
       this.scheduleNextLoop(delayMs);
