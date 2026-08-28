@@ -1,7 +1,7 @@
 export type AllowedCallbackType = 'signup' | 'recovery';
 
 export type AuthCallbackInput =
-  | { ok: true; tokenHash: string; type: AllowedCallbackType }
+  | { ok: true; tokenHash?: string; code?: string; type: AllowedCallbackType }
   | { ok: false; reason: 'provider-error' | 'missing-token' | 'unsupported-type' };
 
 export function parseAuthCallback(search: string): AuthCallbackInput {
@@ -9,16 +9,32 @@ export function parseAuthCallback(search: string): AuthCallbackInput {
   if (params.has('error')) return { ok: false, reason: 'provider-error' };
 
   const tokenHash = params.get('token_hash');
-  if (!tokenHash) return { ok: false, reason: 'missing-token' };
+  const code = params.get('code');
+
+  if (!tokenHash && !code) return { ok: false, reason: 'missing-token' };
 
   const rawType = params.get('type');
-  if (rawType === 'email' || rawType === 'signup') {
-    return { ok: true, tokenHash, type: 'signup' };
+  let type: AllowedCallbackType = 'signup';
+
+  if (rawType) {
+    if (rawType === 'email' || rawType === 'signup') {
+      type = 'signup';
+    } else if (rawType === 'recovery') {
+      type = 'recovery';
+    } else {
+      return { ok: false, reason: 'unsupported-type' };
+    }
+  } else if (code) {
+    // PKCE code flow default type
+    type = 'signup';
+  } else {
+    return { ok: false, reason: 'missing-token' };
   }
-  if (rawType === 'recovery') {
-    return { ok: true, tokenHash, type: 'recovery' };
+
+  if (code) {
+    return { ok: true, code, type };
   }
-  return { ok: false, reason: 'unsupported-type' };
+  return { ok: true, tokenHash: tokenHash!, type };
 }
 
 export function callbackErrorMessage(reason: Extract<AuthCallbackInput, { ok: false }>['reason']): string {

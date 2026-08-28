@@ -1,12 +1,50 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { supabase, isSupabaseConfigured, initialCallbackState } from '../lib/supabase';
 import { useAuth } from '../auth/useAuth';
 import { AuthShell } from '../components/AuthShell';
 import { mapAuthError } from '../auth/authErrors';
-import { callbackErrorMessage, parseAuthCallback, type AllowedCallbackType } from '../auth/authCallback';
+import type { AllowedCallbackType } from '../auth/authCallback';
 
 type VerificationResult = { type: AllowedCallbackType };
+
+let callbackProcessingPromise: Promise<VerificationResult> | null = null;
+
+function processCallback(): Promise<VerificationResult> {
+  if (callbackProcessingPromise) return callbackProcessingPromise;
+
+  callbackProcessingPromise = (async () => {
+    const supabaseClient = supabase;
+    if (!isSupabaseConfigured || !supabaseClient) throw new Error('configuration_missing');
+    if (initialCallbackState.error) throw new Error(initialCallbackState.error);
+    if (!initialCallbackState.hasIntent) throw new Error('missing_callback_state');
+
+    if (initialCallbackState.tokenHash) {
+      if (!initialCallbackState.type) throw new Error('missing_callback_state');
+      const { error } = await supabaseClient.auth.verifyOtp({
+        token_hash: initialCallbackState.tokenHash,
+        type: initialCallbackState.type,
+      });
+      if (error) throw error;
+    } else {
+      // The configured client owns implicit/PKCE URL consumption. Waiting here
+      // avoids racing detectSessionInUrl or exchanging the same code twice.
+      const deadline = Date.now() + 3000;
+      let session = (await supabaseClient.auth.getSession()).data.session;
+      while (!session && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        session = (await supabaseClient.auth.getSession()).data.session;
+      }
+      if (!session) throw new Error('invalid_or_expired_callback');
+    }
+
+    const { data: { user }, error: userError } = await supabaseClient.auth.getUser();
+    if (userError || !user) throw userError ?? new Error('invalid_or_expired_callback');
+    return { type: initialCallbackState.type ?? 'signup' };
+  })();
+
+  return callbackProcessingPromise;
+}
 
 export const AuthCallbackPage: React.FC = () => {
   const location = useLocation();
@@ -14,12 +52,14 @@ export const AuthCallbackPage: React.FC = () => {
   const { setRecoveryFlow } = useAuth();
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const verificationRef = useRef<Promise<VerificationResult> | null>(null);
 
   useEffect(() => {
     let active = true;
-    const parsed = parseAuthCallback(location.search);
-    const cleanUrl = () => window.history.replaceState({}, document.title, location.pathname);
+    const cleanUrl = () => {
+      if (typeof window !== 'undefined' && (window.location.search || window.location.hash)) {
+        window.history.replaceState({}, document.title, location.pathname);
+      }
+    };
 
     if (!isSupabaseConfigured || !supabase) {
       cleanUrl();
@@ -29,32 +69,43 @@ export const AuthCallbackPage: React.FC = () => {
           setLoading(false);
         }
       });
-      return () => { active = false; };
+      return () => {
+        active = false;
+      };
     }
 
-    if (!parsed.ok) {
+    if (initialCallbackState.error) {
       cleanUrl();
       queueMicrotask(() => {
         if (active) {
-          setErrorMsg(callbackErrorMessage(parsed.reason));
+          setErrorMsg(
+            initialCallbackState.error === 'unsupported-type'
+              ? 'Loại xác thực không được hỗ trợ.'
+              : 'Liên kết xác thực không hợp lệ hoặc đã hết hạn.'
+          );
           setLoading(false);
         }
       });
-      return () => { active = false; };
+      return () => {
+        active = false;
+      };
     }
 
-    // Remove the credential from browser history immediately. The promise is
-    // retained across StrictMode's effect replay so verifyOtp is called once.
-    cleanUrl();
-    verificationRef.current ??= supabase.auth.verifyOtp({
-      token_hash: parsed.tokenHash,
-      type: parsed.type,
-    }).then(({ error }) => {
-      if (error) throw error;
-      return { type: parsed.type };
-    });
+    if (!initialCallbackState.hasIntent) {
+      cleanUrl();
+      queueMicrotask(() => {
+        if (active) {
+          setErrorMsg('Không tìm thấy mã xác thực trong liên kết.');
+          setLoading(false);
+        }
+      });
+      return () => {
+        active = false;
+      };
+    }
 
-    verificationRef.current
+    cleanUrl();
+    processCallback()
       .then(({ type }) => {
         if (!active) return;
         if (type === 'recovery') {
@@ -67,15 +118,17 @@ export const AuthCallbackPage: React.FC = () => {
           });
         }
       })
-      .catch((error: unknown) => {
+      .catch((err: unknown) => {
         if (!active) return;
-        console.error('OTP link verification failed.');
-        setErrorMsg(mapAuthError(error).message);
+        console.error('Callback link verification failed.');
+        setErrorMsg(mapAuthError(err).message);
         setLoading(false);
       });
 
-    return () => { active = false; };
-  }, [location.pathname, location.search, navigate, setRecoveryFlow]);
+    return () => {
+      active = false;
+    };
+  }, [location.pathname, navigate, setRecoveryFlow]);
 
   return (
     <AuthShell

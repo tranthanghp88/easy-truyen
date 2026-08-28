@@ -31,6 +31,19 @@ export function mapAuthError(error: unknown): AuthUiError {
     };
   }
 
+  if (error instanceof Error && (
+    error.message === 'missing_callback_state' ||
+    error.message === 'invalid_or_expired_callback' ||
+    error.message === 'unsupported-type'
+  )) {
+    return {
+      code: 'expired-link',
+      message: error.message === 'unsupported-type'
+        ? 'Loại xác thực không được hỗ trợ.'
+        : 'Liên kết xác thực đã hết hạn hoặc không hợp lệ. Vui lòng yêu cầu một liên kết mới.',
+    };
+  }
+
   const err = error as { message?: string; status?: number; code?: string };
   const message = err.message || '';
   const status = err.status;

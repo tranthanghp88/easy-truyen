@@ -49,6 +49,55 @@ if (supabaseUrl && supabaseKey) {
 
 let supabaseInstance: SupabaseClient | null = null;
 
+export interface InitialCallbackState {
+  hasIntent: boolean;
+  type: 'signup' | 'recovery' | null;
+  code: string | null;
+  tokenHash: string | null;
+  error: string | null;
+}
+
+export const parseInitialCallbackState = (
+  location: Pick<Location, 'search' | 'hash' | 'pathname'>
+): InitialCallbackState => {
+  const { search, hash, pathname } = location;
+  const searchParams = new URLSearchParams(search);
+  const hashParams = new URLSearchParams(hash.replace(/^#/, '?'));
+
+  let error = searchParams.get('error') || hashParams.get('error') || null;
+  const code = searchParams.get('code') || null;
+  const tokenHash = searchParams.get('token_hash') || null;
+  const typeParam = searchParams.get('type') || hashParams.get('type') || null;
+
+  let type: 'signup' | 'recovery' | null = null;
+  if (typeParam) {
+    if (typeParam === 'recovery') {
+      type = 'recovery';
+    } else if (typeParam === 'signup' || typeParam === 'email') {
+      type = 'signup';
+    } else {
+      error = 'unsupported-type';
+    }
+  }
+
+  // Fallback type identification based on active route
+  if (!type && !error) {
+    if (pathname.includes('/dat-lai-mat-khau') || pathname.includes('recovery')) {
+      type = 'recovery';
+    } else if (pathname.includes('signup') || pathname.includes('confirm')) {
+      type = 'signup';
+    }
+  }
+
+  const hasIntent = !!(code || tokenHash || hashParams.has('access_token') || error);
+
+  return { hasIntent, type, code, tokenHash, error };
+};
+
+export const initialCallbackState: InitialCallbackState = typeof window === 'undefined'
+  ? { hasIntent: false, type: null, code: null, tokenHash: null, error: null }
+  : parseInitialCallbackState(window.location);
+
 if (isConfigured) {
   try {
     supabaseInstance = createClient(supabaseUrl!.trim(), supabaseKey!.trim(), {

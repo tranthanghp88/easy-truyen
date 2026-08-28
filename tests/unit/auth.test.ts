@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isAccountEnumerationError, mapAuthError } from '../../src/auth/authErrors';
-import { isSupabaseConfigured } from '../../src/lib/supabase';
+import { isSupabaseConfigured, parseInitialCallbackState } from '../../src/lib/supabase';
 import { callbackErrorMessage, parseAuthCallback } from '../../src/auth/authCallback';
 
 // 1. Config & Client Initialization Tests
@@ -90,4 +90,19 @@ test('auth callback parser rejects provider errors and missing credentials witho
   assert.deepEqual(parseAuthCallback('?error=denied&error_description=attacker-text'), { ok: false, reason: 'provider-error' });
   assert.deepEqual(parseAuthCallback('?type=signup'), { ok: false, reason: 'missing-token' });
   assert.doesNotMatch(callbackErrorMessage('provider-error'), /attacker-text/);
+});
+
+test('initial callback parser captures intent without retaining implicit credentials', () => {
+  assert.deepEqual(
+    parseInitialCallbackState({ pathname: '/auth/callback', search: '?code=pkce&type=recovery', hash: '' }),
+    { hasIntent: true, type: 'recovery', code: 'pkce', tokenHash: null, error: null },
+  );
+  const implicit = parseInitialCallbackState({
+    pathname: '/auth/callback',
+    search: '?type=signup',
+    hash: '#access_token=secret&refresh_token=secret2',
+  });
+  assert.equal(implicit.hasIntent, true);
+  assert.equal(implicit.type, 'signup');
+  assert.equal(JSON.stringify(implicit).includes('secret'), false);
 });

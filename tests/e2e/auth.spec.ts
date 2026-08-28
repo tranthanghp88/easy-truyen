@@ -39,6 +39,14 @@ test.describe('Auth Foundation E2E - Configured Mode (Mocked Network Boundary)',
 
     // Mock initial user/session fetch to prevent DNS hanging on initialize (F-05)
     await page.route('**/auth/v1/user*', async route => {
+      if (route.request().headers()['authorization'] === 'Bearer fake-access-token') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ id: 'user-123', email: 'test@gmail.com', user_metadata: { display_name: 'Minh Thư' } }),
+        });
+        return;
+      }
       await route.fulfill({
         status: 400,
         contentType: 'application/json',
@@ -96,7 +104,12 @@ test.describe('Auth Foundation E2E - Configured Mode (Mocked Network Boundary)',
     await expect(page.locator('.account-dropdown')).toBeVisible();
     await expect(page.locator('.account-dropdown-name')).toContainText('Minh Thư');
 
+    // Reload proves the persisted Supabase session is restored.
+    await page.reload();
+    await expect(page.locator('button.account-menu-trigger')).toContainText('M');
+
     // Close dropdown using Escape key and check focus returned to trigger (F-07 Accessibility)
+    await page.locator('button.account-menu-trigger').click();
     await page.keyboard.press('Escape');
     await expect(page.locator('.account-dropdown')).not.toBeVisible();
     await expect(triggerBtn).toBeFocused();
@@ -190,6 +203,13 @@ test.describe('Auth Foundation E2E - Configured Mode (Mocked Network Boundary)',
         })
       });
     });
+    await page.route('**/auth/v1/user*', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ id: 'user-123', email: 'verified@gmail.com' }),
+      });
+    });
 
     // Navigate to Auth Callback with query params (Confirm signup flow)
     await page.goto('/auth/callback?token_hash=otp_token_123&type=signup');
@@ -202,6 +222,11 @@ test.describe('Auth Foundation E2E - Configured Mode (Mocked Network Boundary)',
 
     // Verify success banner is shown in Home state
     await expect(page.locator('.auth-success-toast')).toContainText('Xác nhận tài khoản thành công');
+  });
+
+  test('Should reject a direct callback visit without callback intent', async ({ page }) => {
+    await page.goto('/auth/callback');
+    await expect(page.locator('.auth-alert-danger')).toContainText('Không tìm thấy mã xác thực');
   });
 
   test('Should complete a recovery callback and update the password', async ({ page }) => {
@@ -222,7 +247,11 @@ test.describe('Auth Foundation E2E - Configured Mode (Mocked Network Boundary)',
       if (route.request().method() === 'PUT') {
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'user-123' }) });
       } else {
-        await route.fulfill({ status: 400, contentType: 'application/json', body: '{}' });
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ id: 'user-123', email: 'verified@gmail.com' }),
+        });
       }
     });
 

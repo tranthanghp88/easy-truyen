@@ -60,7 +60,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [error, setError] = useState<AuthUiError | null>(null);
-  const [isPasswordRecoveryFlow, setIsPasswordRecoveryFlow] = useState<boolean>(false);
+  const [isPasswordRecoveryFlow, setIsPasswordRecoveryFlow] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return sessionStorage.getItem('novel-reader:auth:recovery-active') === 'true';
+    }
+    return false;
+  });
 
   const isMounted = useRef<boolean>(true);
 
@@ -118,6 +123,9 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       safeUpdate(() => {
         if (event === 'PASSWORD_RECOVERY') {
           setIsPasswordRecoveryFlow(true);
+          if (typeof window !== 'undefined') {
+            sessionStorage.setItem('novel-reader:auth:recovery-active', 'true');
+          }
         }
 
         if (currentSession) {
@@ -134,6 +142,9 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
           setStatus('anonymous');
           if (event === 'SIGNED_OUT') {
             setIsPasswordRecoveryFlow(false);
+            if (typeof window !== 'undefined') {
+              sessionStorage.removeItem('novel-reader:auth:recovery-active');
+            }
           }
         }
       });
@@ -159,7 +170,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
           data: {
             display_name: input.displayName || input.email.split('@')[0],
           },
-          emailRedirectTo: `${window.location.origin}/auth/callback`,
+          emailRedirectTo: `${window.location.origin}/auth/callback?type=signup`,
         },
       });
 
@@ -261,7 +272,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
     try {
       const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: `${window.location.origin}/auth/callback`,
+        redirectTo: `${window.location.origin}/auth/callback?type=recovery`,
       });
 
       if (resetError) throw resetError;
@@ -293,6 +304,9 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
       safeUpdate(() => {
         setIsPasswordRecoveryFlow(false);
+        if (typeof window !== 'undefined') {
+          sessionStorage.removeItem('novel-reader:auth:recovery-active');
+        }
         setError(null);
       });
 
@@ -309,7 +323,16 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   }, []);
 
   const setRecoveryFlow = useCallback((active: boolean) => {
-    safeUpdate(() => setIsPasswordRecoveryFlow(active));
+    safeUpdate(() => {
+      setIsPasswordRecoveryFlow(active);
+      if (typeof window !== 'undefined') {
+        if (active) {
+          sessionStorage.setItem('novel-reader:auth:recovery-active', 'true');
+        } else {
+          sessionStorage.removeItem('novel-reader:auth:recovery-active');
+        }
+      }
+    });
   }, []);
 
   return (
