@@ -9,7 +9,17 @@ import type {
   ChapterStatusMap
 } from "../types/models";
 import { THEMES, DEFAULT_THEME } from "../themes/registry";
-import { activeStorageKey, STORAGE_DOMAINS } from "./storageScope";
+import { activeStorageKey, STORAGE_DOMAINS, getStorageScope } from "./storageScope";
+import {
+  adaptReadingProgress,
+  adaptSpeechProgress,
+  adaptChapterState,
+  adaptBookmark,
+  adaptReadingHistory,
+  adaptUserSetting
+} from "./syncDomainAdapters";
+import { currentTabId } from "./syncTab";
+import { isSyncRecoveryActive } from "./syncRecovery";
 
 // Schema Version Registry
 export const CURRENT_SCHEMA_VERSIONS = {
@@ -51,7 +61,7 @@ export type PersistenceMode = "read-write" | "read-only-future-schema" | "recove
 let currentPersistenceMode: PersistenceMode = "read-write";
 
 export function getPersistenceMode(): PersistenceMode {
-  return currentPersistenceMode;
+  return isSyncRecoveryActive() ? "recovery" : currentPersistenceMode;
 }
 
 export function setPersistenceMode(mode: PersistenceMode) {
@@ -74,8 +84,9 @@ export function writeInternalRaw(key: string, valueString: string) {
 
 // User-facing structured object writer with write guards
 export const writeUserData = <T>(key: string, value: T): boolean => {
-  if (currentPersistenceMode !== "read-write") {
-    console.warn(`Blocked save to ${key}: Storage is in ${currentPersistenceMode} mode.`);
+  const persistenceMode = getPersistenceMode();
+  if (persistenceMode !== "read-write") {
+    console.warn(`Blocked save to ${key}: Storage is in ${persistenceMode} mode.`);
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("novel-write-blocked", { detail: { key } }));
     }
@@ -620,7 +631,8 @@ function validateSpeechProgressMap(data: unknown): Record<string, SpeechProgress
         playbackRate: item.playbackRate,
         autoNext: item.autoNext,
         updatedAt: item.updatedAt,
-        ...(typeof item.voiceURI === "string" ? { voiceURI: item.voiceURI } : {})
+        ...(typeof item.voiceURI === "string" ? { voiceURI: item.voiceURI } : {}),
+        ...(typeof item.voiceLocale === "string" ? { voiceLocale: item.voiceLocale } : {})
       };
     }
   }
@@ -766,11 +778,27 @@ export const progressStorage = {
 
   saveReading(value: ReadingProgressV2): boolean {
     migrateProgressV1ToV2();
+    const previousRaw = localStorage.getItem(KEYS.reading);
     const all = validateReadingProgressMapV2(read(KEYS.reading));
     all[value.bookId] = value;
     if (writeUserData(KEYS.reading, all)) {
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("novel-progress"));
+      }
+      const scope = getStorageScope();
+      if (scope.kind === "user" && scope.userId) {
+        adaptReadingProgress(
+          scope.userId,
+          currentTabId,
+          value.bookId,
+          value.chapterNumber,
+          value.progressPercent,
+          value.paragraphIndex ?? 0,
+          value.paragraphOffset ?? 0,
+          value.paragraphFingerprint ?? "",
+          value.updatedAt,
+          previousRaw
+        ).catch((err) => console.error("Sync error in saveReading:", err));
       }
       return true;
     }
@@ -807,11 +835,28 @@ export const progressStorage = {
   },
 
   saveSpeech(value: SpeechProgress): boolean {
+    const previousRaw = localStorage.getItem(KEYS.speech);
     const all = validateSpeechProgressMap(read(KEYS.speech));
     all[value.bookId] = value;
     if (writeUserData(KEYS.speech, all)) {
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("novel-progress"));
+      }
+      const scope = getStorageScope();
+      if (scope.kind === "user" && scope.userId) {
+        adaptSpeechProgress(
+          scope.userId,
+          currentTabId,
+          value.bookId,
+          value.chapterNumber,
+          value.paragraphIndex,
+          value.paragraphCount,
+          value.playbackRate,
+          value.autoNext,
+          value.updatedAt,
+          value.voiceLocale ?? "vi-VN",
+          previousRaw
+        ).catch((err) => console.error("Sync error in saveSpeech:", err));
       }
       return true;
     }
@@ -840,6 +885,14 @@ export const progressStorage = {
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event("novel-theme"));
     }
+
+    const scope = getStorageScope();
+    if (scope.kind === "user" && scope.userId) {
+      const nowStr = new Date().toISOString();
+      adaptUserSetting(scope.userId, currentTabId, "fontSize", value.fontSize, nowStr, oldSettingsRaw).catch(() => {});
+      adaptUserSetting(scope.userId, currentTabId, "width", value.width, nowStr, oldSettingsRaw).catch(() => {});
+      adaptUserSetting(scope.userId, currentTabId, "theme", value.theme, nowStr, oldThemeRaw).catch(() => {});
+    }
     return true;
   },
 
@@ -865,6 +918,7 @@ export const progressStorage = {
   },
 
   addBookmark(value: Bookmark): boolean {
+    const previousRaw = localStorage.getItem(KEYS.bookmarks);
     const list = validateBookmarksList(read(KEYS.bookmarks));
     const duplicate = list.some(
       b =>
@@ -878,6 +932,21 @@ export const progressStorage = {
         if (typeof window !== "undefined") {
           window.dispatchEvent(new Event("novel-bookmarks-update"));
         }
+        const scope = getStorageScope();
+        if (scope.kind === "user" && scope.userId) {
+          adaptBookmark(
+            scope.userId,
+            currentTabId,
+            value.id,
+            value.bookId,
+            value.chapterNumber,
+            value.paragraphIndex,
+            value.note ?? "",
+            value.createdAt,
+            false,
+            previousRaw
+          ).catch((err) => console.error("Sync error in addBookmark:", err));
+        }
         return true;
       }
     }
@@ -885,11 +954,28 @@ export const progressStorage = {
   },
 
   deleteBookmark(id: string): boolean {
+    const previousRaw = localStorage.getItem(KEYS.bookmarks);
     const list = validateBookmarksList(read(KEYS.bookmarks));
+    const target = list.find(b => b.id === id);
     const filtered = list.filter(b => b.id !== id);
     if (writeUserData(KEYS.bookmarks, filtered)) {
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("novel-bookmarks-update"));
+      }
+      const scope = getStorageScope();
+      if (scope.kind === "user" && scope.userId && target) {
+        adaptBookmark(
+          scope.userId,
+          currentTabId,
+          target.id,
+          target.bookId,
+          target.chapterNumber,
+          target.paragraphIndex,
+          target.note ?? "",
+          target.createdAt,
+          true,
+          previousRaw
+        ).catch((err) => console.error("Sync error in deleteBookmark:", err));
       }
       return true;
     }
@@ -904,6 +990,7 @@ export const progressStorage = {
   },
 
   addHistory(value: Omit<HistoryEntry, "visitedAt">): boolean {
+    const previousRaw = localStorage.getItem(KEYS.history);
     const list = validateHistoryList(read(KEYS.history));
     const filtered = list.filter(h => h.bookId !== value.bookId);
 
@@ -923,6 +1010,21 @@ export const progressStorage = {
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("novel-history"));
       }
+      const scope = getStorageScope();
+      if (scope.kind === "user" && scope.userId) {
+        adaptReadingHistory(
+          scope.userId,
+          currentTabId,
+          newEntry.bookId,
+          newEntry.bookTitle,
+          newEntry.bookCover,
+          newEntry.bookAuthor,
+          newEntry.chapterNumber,
+          newEntry.progressPercent,
+          newEntry.visitedAt,
+          previousRaw
+        ).catch((err) => console.error("Sync error in addHistory:", err));
+      }
       return true;
     }
     return false;
@@ -938,6 +1040,7 @@ export const progressStorage = {
   },
 
   saveChapterStatus(bookId: string, chapterNumber: number, status: "reading" | "completed"): boolean {
+    const previousRaw = localStorage.getItem(KEYS.chapterStates);
     const all = validateChapterStatusMap(read(KEYS.chapterStates));
     if (!all[bookId]) {
       all[bookId] = {};
@@ -955,7 +1058,21 @@ export const progressStorage = {
       updatedAt: new Date().toISOString()
     };
 
-    return writeUserData(KEYS.chapterStates, all);
+    if (writeUserData(KEYS.chapterStates, all)) {
+      const scope = getStorageScope();
+      if (scope.kind === "user" && scope.userId) {
+        adaptChapterState(
+          scope.userId,
+          currentTabId,
+          bookId,
+          chapterNumber,
+          status,
+          previousRaw
+        ).catch((err) => console.error("Sync error in saveChapterStatus:", err));
+      }
+      return true;
+    }
+    return false;
   },
 
   // THEME PREFERENCE
@@ -1004,6 +1121,12 @@ export const progressStorage = {
 
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event("novel-theme"));
+    }
+
+    const scope = getStorageScope();
+    if (scope.kind === "user" && scope.userId) {
+      const nowStr = new Date().toISOString();
+      adaptUserSetting(scope.userId, currentTabId, "theme", themeId, nowStr, oldThemeRaw).catch(() => {});
     }
     return true;
   }

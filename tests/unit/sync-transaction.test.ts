@@ -165,6 +165,34 @@ test("Transaction - invalid mutation is rejected before local write", async () =
   assert.strictEqual(localStorage.getItem(localKey), "original");
 });
 
+test("Transaction - post-local adapter validation failure restores the pre-write snapshot", async () => {
+  localStorage.clear();
+  setPersistenceMode("read-write");
+  setStorageScope({ kind: "user", userId: "user_123" });
+  const localKey = "novel-reader:user:user_123:reading-progress:v2";
+  const beforeRaw = JSON.stringify({ old: true });
+  const afterRaw = JSON.stringify({ old: false });
+  localStorage.setItem(localKey, afterRaw);
+  const mutationInput: any = {
+    formatVersion: 1,
+    mutationId: "550e8400-e29b-41d4-a716-446655440001",
+    userId: "user_123",
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    domain: "reading-progress",
+    entityKey: "1",
+    operation: "upsert",
+    payload: { invalid: NaN },
+    baseServerRevision: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  await assert.rejects(
+    commitLocalAndEnqueue("user_123", "tab-1", localKey, afterRaw, mutationInput, beforeRaw),
+    /Invalid mutation payload/
+  );
+  assert.strictEqual(localStorage.getItem(localKey), beforeRaw);
+});
+
 test("Transaction - recoverInterruptedTransactions prepared, local-written, outbox-written, completed", async () => {
   localStorage.clear();
   setPersistenceMode("read-write");

@@ -80,6 +80,7 @@ export interface SpeechProgress {
   playbackRate: number;
   autoNext: boolean;
   voiceURI?: string;
+  voiceLocale?: string;
   updatedAt: string;
 }
 

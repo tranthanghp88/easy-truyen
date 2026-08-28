@@ -7,6 +7,9 @@ import { syncOutbox } from "../services/syncOutbox";
 import { getStorageScope } from "../services/storageScope";
 import { recoverInterruptedTransactions } from "../services/syncTransaction";
 import type { SyncQueueSummary, SyncStatus, SyncTransport } from "../services/syncTypes";
+import { resolvePendingUnresolved } from "../services/syncUnresolved";
+
+import { currentTabId } from "../services/syncTab";
 
 const EMPTY_SUMMARY: SyncQueueSummary = {
   totalCount: 0, pendingCount: 0, syncingCount: 0, blockedCount: 0, invalidCount: 0, totalBytes: 0,
@@ -36,16 +39,25 @@ export function SyncProvider({ children, testTransport }: SyncProviderProps) {
     if (!userId) return () => { active = false; };
 
     const setup = async () => {
-      const tabId = crypto.randomUUID();
+      const tabId = currentTabId;
       await syncOutbox.initialize(userId);
       await recoverInterruptedTransactions(userId, tabId);
       await syncOutbox.recoverInterrupted(userId, tabId);
+      try {
+        await resolvePendingUnresolved(userId, tabId);
+      } catch (err) {
+        console.error("Failed to resolve unresolved records during setup:", err);
+      }
       if (!active) return;
 
       const lease = new SyncLeaseManager(userId, tabId, () => active && setSyncStatus("idle"));
       const channel = new SyncChannel(userId);
       const refresh = async () => {
-        try { const next = await syncOutbox.getSummary(userId); if (active) setSummary(next); }
+        try {
+          await resolvePendingUnresolved(userId, tabId);
+          const next = await syncOutbox.getSummary(userId);
+          if (active) setSummary(next);
+        }
         catch { if (active) setSyncStatus("error"); }
       };
       const transport = testTransport ?? (import.meta.env.DEV && window.__E2E_MODE__ === true

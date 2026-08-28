@@ -64,15 +64,24 @@ export async function commitLocalAndEnqueue(
   tabId: string,
   localKey: string,
   newValue: string | null,
-  mutationInput: Omit<SyncMutation, "status" | "retryCount" | "nextRetryAt">
+  mutationInput: Omit<SyncMutation, "status" | "retryCount" | "nextRetryAt">,
+  beforeRawOverride?: string | null
 ): Promise<void> {
   return acquireWriteLock(userId, tabId, async () => {
     validateLocalKeyNamespace(userId, localKey);
 
     const candidate: SyncMutation = { ...mutationInput, status: "pending", retryCount: 0, nextRetryAt: null };
     const mutationValidation = validateMutation(candidate, userId);
-    if (!mutationValidation.isValid) throw new Error(`Invalid mutation payload: ${mutationValidation.reason}`);
+    if (!mutationValidation.isValid) {
+      if (beforeRawOverride !== undefined && localStorage.getItem(localKey) === newValue) {
+        restoreAndVerify(localKey, beforeRawOverride);
+      }
+      throw new Error(`Invalid mutation payload: ${mutationValidation.reason}`);
+    }
     if (localStorage.getItem(buildMutationKey(userId, mutationInput.mutationId)) !== null) {
+      if (beforeRawOverride !== undefined && localStorage.getItem(localKey) === newValue) {
+        restoreAndVerify(localKey, beforeRawOverride);
+      }
       throw new Error("duplicate-mutation-id");
     }
 
@@ -80,7 +89,11 @@ export async function commitLocalAndEnqueue(
     const journalKey = buildTransactionKey(userId, transactionId);
 
     // 1. Capture snapshot before raw
-    const beforeRaw = localStorage.getItem(localKey);
+    const observedRaw = localStorage.getItem(localKey);
+    const beforeRaw = beforeRawOverride === undefined ? observedRaw : beforeRawOverride;
+    if (beforeRawOverride !== undefined && observedRaw !== newValue) {
+      throw new Error("Local value changed before atomic enqueue");
+    }
     if (hasSensitiveContent(beforeRaw) || hasSensitiveContent(newValue)) {
       throw new Error("Snapshot or new value contains sensitive credentials");
     }

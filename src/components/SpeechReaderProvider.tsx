@@ -93,9 +93,10 @@ export function SpeechReaderProvider({ children }: { children: ReactNode }) {
       playbackRate: value.rate,
       autoNext: value.autoNext,
       voiceURI: value.voiceURI,
+      voiceLocale: voices.find(voice => voice.voiceURI === value.voiceURI)?.lang ?? "vi-VN",
       updatedAt: new Date().toISOString()
     });
-  }, []);
+  }, [voices]);
 
   const scrollToParagraph = useCallback((chapterNumber: number, paragraphIndex: number) => {
     window.requestAnimationFrame(() => {
