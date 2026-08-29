@@ -3,6 +3,10 @@ import { getPersistenceMode } from "./storage";
 import type { SyncLeaseManager } from "./syncLease";
 import type { syncOutbox } from "./syncOutbox";
 import type { SyncMutation, SyncTransport, SyncStatus } from "./syncTypes";
+import { getAuthGeneration } from "./syncTab";
+import { generateUuid } from "./syncDevice";
+import { saveConflict } from "./syncConflictStore";
+import { SyncTransportError } from "./supabaseSyncTransport";
 
 interface SyncEngineDependencies {
   userId: string;
@@ -184,7 +188,7 @@ export class SyncEngine {
     if (!this.transport || !this.transport.supports(mutation.domain)) {
       // Mark as blocked because of unsupported domain
       try {
-        await this.outbox.block(this.userId, this.tabId, mutation.mutationId, "unsupported-domain", "unsupported");
+        await this.outbox.block(this.userId, this.tabId, mutation.mutationId, null, "unsupported-domain", "unsupported");
       } catch { /* ignored */ }
       this.scheduleNextLoop(0);
       return;
@@ -192,8 +196,10 @@ export class SyncEngine {
 
     this.updateStatus("syncing");
 
+    const processingAttemptId = generateUuid();
+
     try {
-      await this.outbox.markSyncing(this.userId, this.tabId, mutation.mutationId);
+      await this.outbox.markSyncing(this.userId, this.tabId, mutation.mutationId, processingAttemptId);
     } catch {
       this.updateStatus("error");
       this.scheduleNextLoop(5000);
@@ -204,32 +210,116 @@ export class SyncEngine {
     this.activeController = new AbortController();
     const signal = this.activeController.signal;
 
+    const authGeneration = getAuthGeneration();
+    const leaseToken = this.lease.getCurrentToken();
+
+    if (!leaseToken) {
+      try {
+        await this.outbox.returnToPending(this.userId, this.tabId, mutation.mutationId, processingAttemptId);
+      } catch {
+        // Keep the mutation durable; the next recovery pass will surface any
+        // persistence corruption instead of leaving it stuck in syncing.
+      }
+      this.activeController = null;
+      this.updateStatus("error");
+      this.scheduleNextLoop(5000);
+      return;
+    }
+
     try {
       const result = await this.transport.send(mutation, signal);
 
       // Verify generation and active state after async call
-      if (!this.active || genId !== this.generationId) return;
-      if (!this.lease.hasLease()) return;
-      const current = await this.outbox.get(this.userId, mutation.mutationId);
-      if (!current || current.status !== "syncing") return;
+      if (!this.active || genId !== this.generationId || getAuthGeneration() !== authGeneration || !this.lease.hasLease() || this.lease.getCurrentToken() !== leaseToken) {
+        try {
+          await this.outbox.returnToPending(this.userId, this.tabId, mutation.mutationId, processingAttemptId);
+        } catch { /* ignored */ }
+        return;
+      }
 
-      if (result.status === "applied" || result.status === "duplicate" || result.status === "unchanged") {
-        await this.outbox.acknowledge(this.userId, this.tabId, mutation.mutationId);
+      const current = await this.outbox.get(this.userId, mutation.mutationId);
+      if (!current || current.status !== "syncing" || current.processingAttemptId !== processingAttemptId) return;
+
+      if (
+        result.status === "applied" ||
+        result.status === "duplicate" ||
+        result.status === "unchanged" ||
+        result.status === "applied_and_pruned"
+      ) {
+        await this.outbox.acknowledgeAttempt(
+          this.userId,
+          this.tabId,
+          mutation.mutationId,
+          processingAttemptId,
+          leaseToken,
+          authGeneration,
+          result.status,
+          result.serverRevision,
+          result.current,
+          signal
+        );
         this.activeController = null;
         this.scheduleNextLoop(0); // Immediately process next mutation
       } else if (result.status === "conflict") {
         this.blockedEntities.add(entityKey);
-        await this.outbox.block(this.userId, this.tabId, mutation.mutationId, "conflict", "conflict");
+        await saveConflict(this.userId, {
+          domain: mutation.domain,
+          entityKey: mutation.entityKey,
+          mutationId: mutation.mutationId,
+          localValue: mutation.payload,
+          cloudValue: result.current,
+          serverRevision: result.serverRevision,
+          blockedAt: new Date().toISOString(),
+        }, this.tabId);
+        await this.outbox.block(this.userId, this.tabId, mutation.mutationId, processingAttemptId, "conflict", "conflict");
         this.updateStatus("blocked");
         this.activeController = null;
         this.scheduleNextLoop(0);
       }
     } catch (caught: unknown) {
-      if (!this.active || genId !== this.generationId) return;
-      if (!this.lease.hasLease()) return;
-      const current = await this.outbox.get(this.userId, mutation.mutationId);
-      if (!current || current.status !== "syncing") return;
+      if (!this.active || genId !== this.generationId || getAuthGeneration() !== authGeneration || !this.lease.hasLease() || this.lease.getCurrentToken() !== leaseToken) {
+        try {
+          await this.outbox.returnToPending(this.userId, this.tabId, mutation.mutationId, processingAttemptId);
+        } catch { /* ignored */ }
+        return;
+      }
 
+      const current = await this.outbox.get(this.userId, mutation.mutationId);
+      if (!current || current.status !== "syncing" || current.processingAttemptId !== processingAttemptId) return;
+
+      this.activeController = null;
+
+      const isTransportError = caught instanceof SyncTransportError || (caught && typeof caught === "object" && (caught as { name?: string }).name === "SyncTransportError");
+      if (isTransportError) {
+        const transErr = caught as SyncTransportError;
+        if (transErr.kind === "aborted") {
+          return;
+        }
+
+        if (transErr.kind === "auth") {
+          await this.outbox.returnToPending(this.userId, this.tabId, mutation.mutationId, processingAttemptId);
+          this.updateStatus("auth-required");
+          this.stop();
+          return;
+        }
+
+        if (transErr.kind === "permanent" || transErr.kind === "contract") {
+          this.blockedEntities.add(entityKey);
+          await this.outbox.block(
+            this.userId,
+            this.tabId,
+            mutation.mutationId,
+            processingAttemptId,
+            transErr.kind === "contract" ? "invalid-payload" : "permanent-error",
+            transErr.status ? String(transErr.status) : "permanent"
+          );
+          this.updateStatus("blocked");
+          this.scheduleNextLoop(0);
+          return;
+        }
+      }
+
+      // Check for Permanent Errors using fallback details
       const err = caught instanceof Error ? caught : new Error("sync-transport-error");
       const details = caught as { status?: unknown; headers?: Headers | Record<string, string> };
 
@@ -237,19 +327,15 @@ export class SyncEngine {
         return; // Aborted due to shutdown
       }
 
-      this.activeController = null;
-
-      // Handle Authentication / Authorization Errors
+      // Handle Authentication / Authorization Errors fallback
       const isAuthError = details.status === 401 || details.status === 403;
       if (isAuthError) {
-        await this.outbox.returnToPending(this.userId, this.tabId, mutation.mutationId);
+        await this.outbox.returnToPending(this.userId, this.tabId, mutation.mutationId, processingAttemptId);
         this.updateStatus("auth-required");
         this.stop();
-        this.updateStatus("auth-required");
         return;
       }
 
-      // Check for Permanent Errors
       let errorCode = "transport-error";
       if (typeof details.status === "number") {
         errorCode = String(details.status);
@@ -259,24 +345,26 @@ export class SyncEngine {
 
       if (isPermanentError(typeof details.status === "number" ? details.status : errorCode)) {
         this.blockedEntities.add(entityKey);
-        await this.outbox.block(this.userId, this.tabId, mutation.mutationId, "permanent-error", errorCode);
+        await this.outbox.block(this.userId, this.tabId, mutation.mutationId, processingAttemptId, "permanent-error", errorCode);
         this.updateStatus("blocked");
         this.scheduleNextLoop(0);
         return;
       }
 
-      // Handle Temporary / Network Network Errors -> schedule retry with backoff
+      // Handle Temporary / Network Errors -> schedule retry with backoff
       const nextDelayMs = calculateBackoffDelay(mutation.retryCount, this.random());
       
       // Check Retry-After headers if available
-      const retryAfter = details.headers instanceof Headers
-        ? details.headers.get("Retry-After")
-        : details.headers?.["retry-after"];
+      const retryAfter = caught instanceof SyncTransportError && caught.headers?.["retry-after"]
+        ? caught.headers["retry-after"]
+        : (details.headers instanceof Headers
+            ? details.headers.get("Retry-After")
+            : details.headers?.["retry-after"]);
       const parsedRetryAfterMs = parseRetryAfter(retryAfter, this.clock.now().getTime());
       const delayMs = parsedRetryAfterMs !== null ? parsedRetryAfterMs : nextDelayMs;
 
       const nextRetryDate = new Date(this.clock.now().getTime() + delayMs).toISOString();
-      await this.outbox.scheduleRetry(this.userId, this.tabId, mutation.mutationId, errorCode, nextRetryDate);
+      await this.outbox.scheduleRetry(this.userId, this.tabId, mutation.mutationId, processingAttemptId, errorCode, nextRetryDate);
 
       this.updateStatus("retry-wait");
       this.scheduleNextLoop(delayMs);

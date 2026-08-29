@@ -10,6 +10,8 @@ import type { SyncQueueSummary, SyncStatus, SyncTransport } from "../services/sy
 import { resolvePendingUnresolved } from "../services/syncUnresolved";
 
 import { currentTabId } from "../services/syncTab";
+import { SupabaseSyncTransport } from "../services/supabaseSyncTransport";
+import { isSupabaseConfigured } from "../lib/supabase";
 
 const EMPTY_SUMMARY: SyncQueueSummary = {
   totalCount: 0, pendingCount: 0, syncingCount: 0, blockedCount: 0, invalidCount: 0, totalBytes: 0,
@@ -61,7 +63,7 @@ export function SyncProvider({ children, testTransport }: SyncProviderProps) {
         catch { if (active) setSyncStatus("error"); }
       };
       const transport = testTransport ?? (import.meta.env.DEV && window.__E2E_MODE__ === true
-        ? window.__E2E_SYNC_TRANSPORT__ : undefined);
+        ? window.__E2E_SYNC_TRANSPORT__ : (isSupabaseConfigured ? new SupabaseSyncTransport() : undefined));
       const engine = new SyncEngine({ userId, tabId, outbox: syncOutbox, lease, transport,
         statusListener: (next) => { if (active) setSyncStatus(next); channel.publish("sync-status-changed"); } });
       engineRef.current = engine;

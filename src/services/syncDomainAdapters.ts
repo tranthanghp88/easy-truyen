@@ -295,6 +295,7 @@ export async function adaptBookmark(
 
   const payload: BookmarkPayload = {
     bookmarkId,
+    bookId,
     chapterId,
     chapterNumber,
     paragraphIndex,

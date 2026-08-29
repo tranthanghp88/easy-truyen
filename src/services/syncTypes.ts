@@ -39,6 +39,7 @@ export interface SyncMutation {
   status: SyncMutationStatus;
   blockedReason?: SyncBlockedReason;
   lastErrorCode?: string;
+  processingAttemptId?: string;
 }
 
 export interface LocalSyncTransactionJournal {
@@ -69,6 +70,7 @@ export interface SyncWriteLease {
 export interface SyncLease {
   formatVersion: 1;
   ownerTabId: string;
+  leaseToken: string;
   acquiredAt: string;
   heartbeatAt: string;
   expiresAt: string;
@@ -89,12 +91,14 @@ export interface SyncRuntimeGuard {
 
 export type SyncTransportResult =
   | {
-      status: "applied" | "duplicate" | "unchanged";
-      serverRevision?: number;
+      status: "applied" | "duplicate" | "unchanged" | "applied_and_pruned";
+      serverRevision: number | null;
+      current: unknown;
     }
   | {
       status: "conflict";
       serverRevision: number;
+      current: unknown;
     };
 
 export interface SyncTransport {

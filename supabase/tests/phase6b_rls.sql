@@ -67,7 +67,7 @@ SELECT ok(NOT pg_catalog.has_function_privilege('anon', signature, 'EXECUTE')
             SELECT 1
             FROM pg_catalog.pg_proc p
             CROSS JOIN LATERAL pg_catalog.aclexplode(
-              pg_catalog.coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))
+              coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))
             ) acl
             WHERE p.oid = signature AND acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
           ),

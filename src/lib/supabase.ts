@@ -118,8 +118,13 @@ if (isConfigured) {
   );
 }
 
-export const isSupabaseConfigured = isConfigured && supabaseInstance !== null;
-export const supabase = supabaseInstance; // Nullable instance
+export let isSupabaseConfigured = isConfigured && supabaseInstance !== null;
+export let supabase = supabaseInstance; // Nullable instance
 export function getSupabase(): SupabaseClient | null {
   return supabaseInstance;
+}
+export function setSupabaseInstance(client: unknown): void {
+  supabaseInstance = client as SupabaseClient;
+  supabase = client as SupabaseClient;
+  isSupabaseConfigured = client !== null;
 }

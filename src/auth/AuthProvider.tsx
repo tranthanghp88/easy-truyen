@@ -2,6 +2,7 @@ import React, { createContext, useState, useEffect, useRef, useCallback, type Re
 import type { Session, User } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { isAccountEnumerationError, mapAuthError, type AuthUiError } from './authErrors';
+import { incrementAuthGeneration } from '../services/syncTab';
 
 export type AuthStatus =
   | 'config-unavailable'
@@ -68,6 +69,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   });
 
   const isMounted = useRef<boolean>(true);
+  const prevUserIdRef = useRef<string | null>(null);
 
   // Safely update state only if component is mounted
   const safeUpdate = (fn: () => void) => {
@@ -94,6 +96,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     supabase.auth.getSession()
       .then(({ data: { session: initialSession } }) => {
         if (!activeSubscription) return;
+        prevUserIdRef.current = initialSession?.user?.id || null;
         safeUpdate(() => {
           if (initialSession) {
             setSession(initialSession);
@@ -118,6 +121,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
     // Listen to Auth State Changes
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, currentSession) => {
+      const newUserId = currentSession?.user?.id || null;
+      const isIdentityChanged = event === 'SIGNED_OUT' || newUserId !== prevUserIdRef.current;
+      if (isIdentityChanged) {
+        incrementAuthGeneration();
+        prevUserIdRef.current = newUserId;
+      }
       if (!activeSubscription) return;
 
       safeUpdate(() => {

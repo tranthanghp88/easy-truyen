@@ -120,7 +120,7 @@ CREATE TABLE IF NOT EXISTS public.user_settings (
 CREATE OR REPLACE FUNCTION public.is_admin()
 RETURNS boolean AS $$
 BEGIN
-  RETURN pg_catalog.coalesce((auth.jwt() -> 'app_metadata' ->> 'role'), 'user') = 'admin';
+  RETURN coalesce((auth.jwt() -> 'app_metadata' ->> 'role'), 'user') = 'admin';
 END;
 $$ LANGUAGE plpgsql SECURITY INVOKER SET search_path = '';
 
@@ -167,6 +167,15 @@ CREATE POLICY "User settings owner read" ON public.user_settings
 -- 3. SQL Privileges (Grants) - Strict RPC enforcement
 -- ============================================================================
 
+-- Revoke all table write privileges from PUBLIC and anon
+REVOKE ALL ON public.profiles FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.reading_progress FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.speech_progress FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.chapter_states FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.bookmarks FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.reading_history FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.user_settings FROM PUBLIC, anon, authenticated;
+
 -- Grant SELECT only to authenticated (prevents direct write bypass of conflict/revision rules)
 GRANT SELECT ON public.profiles TO authenticated;
 GRANT SELECT ON public.reading_progress TO authenticated;
@@ -177,17 +186,8 @@ GRANT SELECT ON public.reading_history TO authenticated;
 GRANT SELECT ON public.user_settings TO authenticated;
 
 -- Grant UPDATE ONLY on display_name column of profiles
+
 GRANT UPDATE(display_name) ON public.profiles TO authenticated;
-
--- Revoke all table write privileges from PUBLIC and anon
-REVOKE ALL ON public.profiles FROM PUBLIC, anon;
-REVOKE ALL ON public.reading_progress FROM PUBLIC, anon;
-REVOKE ALL ON public.speech_progress FROM PUBLIC, anon;
-REVOKE ALL ON public.chapter_states FROM PUBLIC, anon;
-REVOKE ALL ON public.bookmarks FROM PUBLIC, anon;
-REVOKE ALL ON public.reading_history FROM PUBLIC, anon;
-REVOKE ALL ON public.user_settings FROM PUBLIC, anon;
-
 
 -- ============================================================================
 -- 4. SQL Triggers
@@ -213,7 +213,7 @@ CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS trigger AS $$
 BEGIN
   INSERT INTO public.profiles (id, display_name)
-  VALUES (new.id, pg_catalog.coalesce(new.raw_user_meta_data->>'display_name', ''))
+  VALUES (new.id, coalesce(new.raw_user_meta_data->>'display_name', ''))
   ON CONFLICT (id) DO NOTHING;
   RETURN new;
 END;
@@ -261,7 +261,7 @@ BEGIN
   END IF;
 
   -- 2. Cap client clock skew
-  v_capped_mutated := LEAST(pg_catalog.coalesce(p_client_mutated_at, pg_catalog.now()), pg_catalog.now());
+  v_capped_mutated := LEAST(coalesce(p_client_mutated_at, pg_catalog.now()), pg_catalog.now());
 
   -- 3. Check for duplicate mutation (Idempotency)
   SELECT * INTO v_existing FROM public.reading_progress 
@@ -380,7 +380,7 @@ BEGIN
   END IF;
 
   -- 2. Cap client clock skew
-  v_capped_mutated := LEAST(pg_catalog.coalesce(p_client_mutated_at, pg_catalog.now()), pg_catalog.now());
+  v_capped_mutated := LEAST(coalesce(p_client_mutated_at, pg_catalog.now()), pg_catalog.now());
 
   -- 3. Lock and retrieve existing row
   SELECT * INTO v_existing FROM public.speech_progress 
@@ -658,7 +658,7 @@ BEGIN
   END IF;
 
   -- 2. Cap client clock skew
-  v_capped_visited := LEAST(pg_catalog.coalesce(p_visited_at, pg_catalog.now()), pg_catalog.now());
+  v_capped_visited := LEAST(coalesce(p_visited_at, pg_catalog.now()), pg_catalog.now());
 
   -- 3. Check for duplicate mutation (Idempotency)
   SELECT * INTO v_existing FROM public.reading_history 

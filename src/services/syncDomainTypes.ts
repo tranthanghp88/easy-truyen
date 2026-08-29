@@ -50,6 +50,7 @@ export interface ChapterStatePayload {
 
 export interface BookmarkPayload {
   bookmarkId: string;
+  bookId: string;
   chapterId: string;
   chapterNumber: number;
   paragraphIndex: number;

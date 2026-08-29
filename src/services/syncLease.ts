@@ -1,5 +1,6 @@
 import { buildProcessingLeaseKey } from "./storageScope";
 import type { SyncLease } from "./syncTypes";
+import { generateUuid } from "./syncDevice";
 
 const HEARTBEAT_INTERVAL_MS = 5000;
 const LEASE_DURATION_MS = 20000;
@@ -10,6 +11,7 @@ export class SyncLeaseManager {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private onLeaseLost: (() => void) | null = null;
   private active = false;
+  private leaseToken: string | null = null;
 
   constructor(userId: string, tabId: string, onLeaseLost?: () => void) {
     this.tabId = tabId;
@@ -45,9 +47,11 @@ export class SyncLeaseManager {
     if (!canAcquire) return false;
 
     const now = Date.now();
+    const leaseToken = generateUuid();
     const lease: SyncLease = {
       formatVersion: 1,
       ownerTabId: this.tabId,
+      leaseToken,
       acquiredAt: new Date(now).toISOString(),
       heartbeatAt: new Date(now).toISOString(),
       expiresAt: new Date(now + LEASE_DURATION_MS).toISOString(),
@@ -58,8 +62,9 @@ export class SyncLeaseManager {
     // Read-back verification
     try {
       const readBack = JSON.parse(localStorage.getItem(this.leaseKey) || "{}") as SyncLease;
-      if (readBack.ownerTabId === this.tabId) {
+      if (readBack.ownerTabId === this.tabId && readBack.leaseToken === leaseToken) {
         this.active = true;
+        this.leaseToken = leaseToken;
         this.startHeartbeat();
         this.registerEvents();
         return true;
@@ -70,7 +75,7 @@ export class SyncLeaseManager {
   }
 
   public hasLease(): boolean {
-    if (!this.active) return false;
+    if (!this.active || !this.leaseToken) return false;
     const raw = localStorage.getItem(this.leaseKey);
     if (!raw) return false;
     try {
@@ -78,6 +83,7 @@ export class SyncLeaseManager {
       const valid =
         lease.formatVersion === 1 &&
         lease.ownerTabId === this.tabId &&
+        lease.leaseToken === this.leaseToken &&
         Date.now() <= Date.parse(lease.expiresAt);
       if (!valid) {
         this.handleLeaseLost();
@@ -89,20 +95,27 @@ export class SyncLeaseManager {
     }
   }
 
+  public getCurrentToken(): string | null {
+    return this.active ? this.leaseToken : null;
+  }
+
   public release(): void {
+    const tokenToRelease = this.leaseToken;
     this.active = false;
+    this.leaseToken = null;
     this.stopHeartbeat();
     this.unregisterEvents();
     
-    // Only release if we actually own it
-    const raw = localStorage.getItem(this.leaseKey);
-    if (raw) {
-      try {
-        const lease = JSON.parse(raw) as SyncLease;
-        if (lease.ownerTabId === this.tabId) {
-          localStorage.removeItem(this.leaseKey);
-        }
-      } catch { /* ignored */ }
+    if (tokenToRelease) {
+      const raw = localStorage.getItem(this.leaseKey);
+      if (raw) {
+        try {
+          const lease = JSON.parse(raw) as SyncLease;
+          if (lease.ownerTabId === this.tabId && lease.leaseToken === tokenToRelease) {
+            localStorage.removeItem(this.leaseKey);
+          }
+        } catch { /* ignored */ }
+      }
     }
   }
 
@@ -122,6 +135,10 @@ export class SyncLeaseManager {
   }
 
   private sendHeartbeat(): void {
+    if (!this.active || !this.leaseToken) {
+      this.handleLeaseLost();
+      return;
+    }
     const raw = localStorage.getItem(this.leaseKey);
     if (!raw) {
       this.handleLeaseLost();
@@ -130,7 +147,7 @@ export class SyncLeaseManager {
 
     try {
       const lease = JSON.parse(raw) as SyncLease;
-      if (lease.ownerTabId !== this.tabId) {
+      if (lease.ownerTabId !== this.tabId || lease.leaseToken !== this.leaseToken) {
         this.handleLeaseLost();
         return;
       }
@@ -147,6 +164,7 @@ export class SyncLeaseManager {
   private handleLeaseLost(): void {
     if (this.active) {
       this.active = false;
+      this.leaseToken = null;
       this.stopHeartbeat();
       this.unregisterEvents();
       if (this.onLeaseLost) {

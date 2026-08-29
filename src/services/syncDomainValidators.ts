@@ -19,6 +19,11 @@ function isStableId(val: unknown): val is string {
     });
 }
 
+function isValidUuid(val: unknown): val is string {
+  return typeof val === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val);
+}
+
 function isLocale(val: unknown): val is string {
   return typeof val === "string" && val.length <= 35 &&
     /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(val);
@@ -64,7 +69,7 @@ export function validateSpeechProgressPayload(payload: unknown): payload is Spee
     p.paragraphIndex < p.paragraphCount &&
     typeof p.playbackRate === "number" &&
     p.playbackRate >= 0.5 &&
-    p.playbackRate <= 3.0 &&
+    p.playbackRate <= 2.0 &&
     typeof p.autoNext === "boolean" &&
     isIsoDate(p.clientMutatedAt) &&
     isLocale(p.voiceLocale) &&
@@ -88,7 +93,9 @@ export function validateBookmarkPayload(payload: unknown): payload is BookmarkPa
   if (!payload || typeof payload !== "object") return false;
   const p = payload as Record<string, unknown>;
   return (
-    isStableId(p.bookmarkId) &&
+    isValidUuid(p.bookmarkId) &&
+    typeof p.bookId === "string" &&
+    p.bookId.trim() !== "" &&
     isStableId(p.chapterId) &&
     typeof p.chapterNumber === "number" &&
     Number.isInteger(p.chapterNumber) &&

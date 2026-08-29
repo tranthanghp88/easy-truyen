@@ -9,8 +9,12 @@ export function markSyncRecovery(reason: string): void {
         detectedAt: new Date().toISOString(),
       }));
     }
-  } finally {
-    if (typeof window !== "undefined") {
+ } finally {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.dispatchEvent === "function" &&
+      typeof CustomEvent !== "undefined"
+    ) {
       window.dispatchEvent(new CustomEvent("novel-sync-recovery", { detail: { reason } }));
     }
   }

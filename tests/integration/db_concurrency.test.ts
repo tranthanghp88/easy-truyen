@@ -35,7 +35,8 @@ async function authenticate(db: Client) {
 
 async function waitUntilBothCallsAreBlocked(admin: Client) {
   const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline) {
+    while (Date.now() < deadline) {
+    await admin.query('SELECT pg_catalog.pg_stat_clear_snapshot()');  
     const result = await admin.query<{ count: string }>(`
       SELECT count(*)::text AS count
       FROM pg_catalog.pg_stat_activity
@@ -46,7 +47,23 @@ async function waitUntilBothCallsAreBlocked(admin: Client) {
     if (Number(result.rows[0]?.count) === 2) return;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  throw new Error('The two RPC calls did not overlap on the locked row within 5 seconds');
+  const diagnostic = await admin.query(`
+  SELECT
+    pid,
+    application_name,
+    state,
+    wait_event_type,
+    wait_event,
+    query
+  FROM pg_catalog.pg_stat_activity
+  WHERE application_name IN ('phase6b-racer-1', 'phase6b-racer-2')
+  ORDER BY application_name
+`);
+
+throw new Error(
+  'The two RPC calls did not overlap on the locked row within 5 seconds\n'
+  + JSON.stringify(diagnostic.rows, null, 2)
+);
 }
 
 async function raceSameMutation(admin: Client, first: Client, second: Client, domain: Domain) {
