@@ -308,3 +308,295 @@
   50% { opacity: 1.0; }
   100% { opacity: 0.6; }
 }
+
+/* Publisher UI Styles */
+.pub-container {
+  max-width: 900px;
+  margin: 40px auto;
+  padding: 0 20px;
+}
+
+.pub-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 40px;
+  box-shadow: var(--shadow);
+}
+
+.pub-title {
+  font-family: var(--serif);
+  font-size: 32px;
+  font-weight: 500;
+  margin: 0 0 8px;
+  color: var(--text-primary);
+}
+
+.pub-subtitle {
+  font-size: 14px;
+  color: var(--text-secondary);
+  margin-bottom: 30px;
+}
+
+.pub-tabs {
+  display: flex;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 30px;
+}
+
+.pub-tab {
+  padding: 12px 24px;
+  border: 0;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  transition: all 0.2s;
+}
+
+.pub-tab.active {
+  color: var(--text-primary);
+  border-bottom-color: var(--text-primary);
+}
+
+.pub-form {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.pub-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+
+.pub-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pub-group label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-primary);
+}
+
+.pub-input, .pub-textarea, .pub-select {
+  width: 100%;
+  background: var(--app-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-primary);
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+  padding: 10px 14px;
+}
+
+.pub-input:focus, .pub-textarea:focus, .pub-select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(209, 111, 86, 0.15);
+}
+
+.pub-textarea {
+  min-height: 120px;
+  resize: vertical;
+}
+
+.pub-file-input {
+  display: none;
+}
+
+.pub-file-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--surface-elevated);
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  padding: 20px;
+  cursor: pointer;
+  text-align: center;
+  justify-content: center;
+  font-size: 13px;
+  color: var(--text-secondary);
+  transition: border-color 0.2s;
+}
+
+.pub-file-label:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.pub-section-title {
+  font-family: var(--serif);
+  font-size: 20px;
+  font-weight: 500;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+  margin: 20px 0 10px;
+  color: var(--text-primary);
+}
+
+.pub-chapter-item {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 20px;
+  margin-bottom: 20px;
+  background: var(--app-bg);
+  position: relative;
+}
+
+.pub-chapter-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.pub-chapter-header h4 {
+  font-family: var(--serif);
+  font-size: 16px;
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.pub-remove-btn {
+  background: transparent;
+  border: 0;
+  color: var(--danger-text);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pub-remove-btn:hover {
+  text-decoration: underline;
+}
+
+.pub-add-chapter-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 12px;
+  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.pub-add-chapter-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pub-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.pub-submit-btn {
+  background: var(--accent);
+  color: #fff;
+  border: 0;
+  padding: 12px 28px;
+  border-radius: 4px;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.pub-submit-btn:hover {
+  background: var(--accent-hover);
+}
+
+.pub-submit-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.pub-alert {
+  padding: 16px;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 24px;
+}
+
+.pub-alert-danger {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  border: 1px solid rgba(153, 27, 27, 0.2);
+}
+
+.pub-alert-success {
+  background: var(--tag-bg);
+  color: var(--tag-text);
+  border: 1px solid rgba(73, 102, 85, 0.2);
+}
+
+.pub-loading-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(24, 32, 30, 0.7);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  z-index: 100;
+}
+
+.pub-spinner {
+  width: 40px;
+  height: 40px;
+  border: 3px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: pub-spin 1s infinite linear;
+  margin-bottom: 20px;
+}
+
+@keyframes pub-spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.pub-access-denied {
+  max-width: 480px;
+  margin: 80px auto;
+  text-align: center;
+  padding: 40px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.pub-access-denied h2 {
+  font-family: var(--serif);
+  font-size: 28px;
+  color: var(--danger-text);
+  margin-bottom: 12px;
+}
+
+.pub-access-denied p {
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.6;
+  margin-bottom: 24px;
+}

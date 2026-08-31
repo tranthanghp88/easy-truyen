@@ -73,14 +73,16 @@ const server = http.createServer((req, res) => {
       return;
     }
 
-    const stream = fs.createReadStream(filePath);
-    stream.on("error", () => {
+    fs.readFile(filePath, (readError, data) => {
+      if (readError) {
       if (!res.headersSent) {
         res.writeHead(500, { "Content-Type": "text/plain" });
         res.end("Internal Server Error");
       }
+        return;
+      }
+      res.end(data);
     });
-    stream.pipe(res);
   });
 });
 

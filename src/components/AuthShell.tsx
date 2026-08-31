@@ -13,9 +13,9 @@ export const AuthShell: React.FC<AuthShellProps> = ({ children, title, subtitle 
       <div className="auth-card">
         <div style={{ textAlign: 'center', marginBottom: '24px' }}>
           <Link to="/" style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', textDecoration: 'none' }}>
-            <span className="reader-brand" style={{ fontStyle: 'italic', fontWeight: 'bold' }}>N</span>
+            <span className="reader-brand" style={{ fontStyle: 'italic', fontWeight: 'bold' }}>E</span>
             <span style={{ fontFamily: 'var(--serif)', fontWeight: 600, fontSize: '18px', color: 'var(--text-primary)' }}>
-              Novel Reader
+              Easy Truyện
             </span>
           </Link>
         </div>

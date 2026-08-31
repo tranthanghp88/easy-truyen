@@ -93,3 +93,8 @@ Publisher CLI triển khai cơ chế khóa độc quyền ở mức nguyên tử
 CLI được thiết kế hoạt động theo cơ chế **Fail-Fast** khi gặp tranh chấp khóa. Tiến trình sẽ dừng ngay lập tức với mã lỗi Exit Code `1` nếu phát hiện khóa đã bị tiến trình khác chiếm giữ (thay vì xếp hàng chờ đợi vô thời hạn).
 
 Nếu bạn tích hợp công cụ xuất bản tự động hoặc gọi nhiều luồng song song, **phía gọi (caller/orchestrator)** cần chủ động cài đặt cơ chế retry (thử lại sau một khoảng thời gian chờ, ví dụ: 200ms) để đảm bảo đồng bộ hóa trơn tru.
+
+---
+
+## 4. Xuất bản qua giao diện Web (Web Publishing UI)
+Để xuất bản thông qua giao diện quản trị Admin trên Web, hãy tham khảo tài liệu [Hướng dẫn Xuất bản Giao diện](file:///c:/a05/docs/end-user-publishing.md) và chạy máy chủ dịch vụ Local HTTP Bridge.

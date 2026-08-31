@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../auth/useAuth';
 
 export const AccountMenu: React.FC = () => {
@@ -61,6 +62,17 @@ export const AccountMenu: React.FC = () => {
             <span className="account-dropdown-name">{displayName}</span>
             <span className="account-dropdown-email">{email}</span>
           </div>
+
+          {user?.app_metadata?.role === 'admin' && import.meta.env.VITE_PUBLISHER_ENABLED !== "false" && (
+            <Link
+              to="/dang-truyen"
+              className="account-dropdown-action"
+              onClick={() => setIsOpen(false)}
+              role="menuitem"
+            >
+              Đăng truyện
+            </Link>
+          )}
 
           <button
             type="button"

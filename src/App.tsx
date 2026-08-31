@@ -12,6 +12,7 @@ import { AuthCallbackPage } from "./pages/AuthCallbackPage";
 import { ResetPasswordPage } from "./pages/ResetPasswordPage";
 import { PersistenceScopeProvider } from "./context/PersistenceScopeProvider";
 import { SyncProvider } from "./context/SyncProvider";
+import { PublishStoryPage } from "./pages/PublishStoryPage";
 
 function CrashTrigger(): React.JSX.Element {
   throw new Error("Triggered E2E Mock Crash");
@@ -34,6 +35,19 @@ export default function App() {
             <Route path="/quen-mat-khau" element={<ForgotPasswordPage />} />
             <Route path="/dat-lai-mat-khau" element={<ResetPasswordPage />} />
             <Route path="/auth/callback" element={<AuthCallbackPage />} />
+            <Route
+              path="/dang-truyen"
+              element={
+                import.meta.env.VITE_PUBLISHER_ENABLED !== "false" ? (
+                  <PublishStoryPage />
+                ) : (
+                  <main className="loading-page">
+                    <h1>Trình xuất bản không khả dụng</h1>
+                    <a href="/">Về thư viện</a>
+                  </main>
+                )
+              }
+            />
             {import.meta.env.DEV && (
               <Route path="/test-crash" element={<CrashTrigger />} />
             )}

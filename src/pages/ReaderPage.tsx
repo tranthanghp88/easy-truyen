@@ -236,11 +236,11 @@ export function ReaderPage() {
       </div>
 
       <header className="reader-header" style={isReadOnly ? { top: "33px" } : undefined}>
-        <Link className="reader-brand" to="/">V</Link>
-        <div className="reader-book">
+        <Link className="reader-brand" to="/">E</Link>
+        <Link className="reader-book" to={`/truyen/${book.slug}`} aria-label={`Về menu truyện ${book.title}`}>
           <span>{book.title.toUpperCase()}</span>
           <strong>Chương {number} · {chapter.title}</strong>
-        </div>
+        </Link>
         <div className="reader-tools">
           <button
             onClick={() => {
@@ -313,15 +313,11 @@ export function ReaderPage() {
         </div>
 
         <div className="story-text">
-          {chapter.content.map((p, i) =>
-            i === 4 ? (
-              <blockquote className={speech.chapter?.id === chapter.id && speech.paragraphIndex === i ? "speech-current" : ""} key={i} data-paragraph-index={i}>{p}</blockquote>
-            ) : (
-              <p className={`${i === 0 ? "dropcap" : ""} ${speech.chapter?.id === chapter.id && speech.paragraphIndex === i ? "speech-current" : ""}`} key={i} data-paragraph-index={i}>
-                {p}
-              </p>
-            )
-          )}
+          {chapter.content.map((p, i) => (
+            <p className={`${i === 0 ? "dropcap" : ""} ${speech.chapter?.id === chapter.id && speech.paragraphIndex === i ? "speech-current" : ""}`} key={i} data-paragraph-index={i}>
+              {p}
+            </p>
+          ))}
         </div>
 
         <section className="chapter-end">

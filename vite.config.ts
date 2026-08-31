@@ -29,7 +29,20 @@ if (process.env.SOURCE_DATE_EPOCH) {
 
 export default defineConfig({
   plugins: [react()],
-  server: { port: 3005 },
+  server: {
+  port: 3005,
+  proxy: {
+    "/api/publisher": {
+      target: "http://127.0.0.1:3006",
+      changeOrigin: true
+    },
+    "/novels": {
+      target: "http://127.0.0.1:3001",
+      changeOrigin: true,
+      rewrite: (path) => path.replace(/^\/novels/, "")
+    }
+  }
+},
   define: {
     "import.meta.env.VITE_APP_VERSION": JSON.stringify(appVersion),
     "import.meta.env.VITE_BUILD_TIME": JSON.stringify(buildTime),

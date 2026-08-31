@@ -4,9 +4,11 @@ import { BookCover } from "../components/BookCover";
 import { Header } from "../components/Header";
 import { useBook, useChapters, useFirstAudioChapter } from "../hooks/useNovelData";
 import { progressStorage, getPersistenceMode } from "../services/storage";
+import { useAuth } from "../auth/useAuth";
 
 export function BookDetailPage() {
   const { bookSlug } = useParams();
+  const { user } = useAuth();
   const { book, isLoading: bookLoading, error: bookError } = useBook(bookSlug);
 
   const [query, setQuery] = useState("");
@@ -77,6 +79,13 @@ export function BookDetailPage() {
           <h1>{book.title}</h1>
           <p className="author">{book.author} · {book.totalChapters.toLocaleString("vi-VN")} chương</p>
           <p className="description">{book.description}</p>
+          {user?.app_metadata?.role === "admin" && import.meta.env.VITE_PUBLISHER_ENABLED !== "false" && (
+            <div className="detail-actions">
+              <Link className="ghost-button" to={`/dang-truyen?mode=update&bookId=${encodeURIComponent(book.id)}`}>
+                Sửa truyện
+              </Link>
+            </div>
+          )}
           <div className="resume-grid">
             <div className="resume-card reading">
               <span>TIẾN ĐỘ ĐỌC</span>

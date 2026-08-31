@@ -108,8 +108,8 @@ export function acquireLockAtomically(lockPath: string, bookSlug: string, bookId
   throw new Error(`Lock conflict: Failed to acquire lock at ${lockPath} after ${maxAttempts} attempts.`);
 }
 
-export function acquireLock(bookSlug: string, bookId: string, force = false): void {
-  const lockDir = path.resolve(".publisher/locks");
+export function acquireLock(bookSlug: string, bookId: string, force = false, locksDir = ".publisher/locks"): void {
+  const lockDir = path.resolve(locksDir);
   if (!fs.existsSync(lockDir)) {
     fs.mkdirSync(lockDir, { recursive: true });
   }
@@ -117,15 +117,15 @@ export function acquireLock(bookSlug: string, bookId: string, force = false): vo
   acquireLockAtomically(lockPath, bookSlug, bookId, force);
 }
 
-export function releaseLock(bookSlug: string): void {
-  const lockPath = path.resolve(`.publisher/locks/${bookSlug}.lock`);
+export function releaseLock(bookSlug: string, locksDir = ".publisher/locks"): void {
+  const lockPath = path.join(path.resolve(locksDir), `${bookSlug}.lock`);
   if (fs.existsSync(lockPath)) {
     fs.unlinkSync(lockPath);
   }
 }
 
-export function acquireLibraryIndexLock(force = false): void {
-  const lockDir = path.resolve(".publisher/locks");
+export function acquireLibraryIndexLock(force = false, locksDir = ".publisher/locks"): void {
+  const lockDir = path.resolve(locksDir);
   if (!fs.existsSync(lockDir)) {
     fs.mkdirSync(lockDir, { recursive: true });
   }
@@ -133,8 +133,8 @@ export function acquireLibraryIndexLock(force = false): void {
   acquireLockAtomically(lockPath, "library-index", "library-index", force);
 }
 
-export function releaseLibraryIndexLock(): void {
-  const lockPath = path.resolve(".publisher/locks/library-index.lock");
+export function releaseLibraryIndexLock(locksDir = ".publisher/locks"): void {
+  const lockPath = path.join(path.resolve(locksDir), "library-index.lock");
   if (fs.existsSync(lockPath)) {
     fs.unlinkSync(lockPath);
   }
@@ -272,9 +272,17 @@ export async function executePublish(options: {
   storage: NovelStorageProvider;
   isDryRun?: boolean;
   forceUnlock?: boolean;
+  expectedRevision?: number;
+  publishId?: string;
+  journalDir?: string;
+  locksDir?: string;
 }): Promise<PublishJournal> {
-  const { inputDir, storage, isDryRun = false, forceUnlock = false } = options;
-  const publishId = crypto.randomUUID();
+  const { inputDir, storage, isDryRun = false, forceUnlock = false, expectedRevision, publishId: customPublishId } = options;
+  const publishId = customPublishId || crypto.randomUUID();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(publishId)) {
+    throw new Error("Invalid publish ID: expected a secure UUID v4");
+  }
+
   const timestamp = new Date().toISOString();
 
   const metaPath = path.join(inputDir, "book.json");
@@ -305,7 +313,8 @@ export async function executePublish(options: {
   let bookLockAcquired = false;
   let indexLockAcquired = false;
 
-  const journalsDir = path.resolve(".publisher/journals");
+  const journalsDir = path.resolve(options.journalDir || ".publisher/journals");
+  const locksDir = path.resolve(options.locksDir || ".publisher/locks");
   if (!fs.existsSync(journalsDir)) {
     fs.mkdirSync(journalsDir, { recursive: true });
   }
@@ -316,11 +325,38 @@ export async function executePublish(options: {
 
   try {
     if (!isDryRun) {
-      acquireLock(slug, bookId, forceUnlock);
+      acquireLock(slug, bookId, forceUnlock, locksDir);
       bookLockAcquired = true;
 
-      acquireLibraryIndexLock(forceUnlock);
+      acquireLibraryIndexLock(forceUnlock, locksDir);
       indexLockAcquired = true;
+
+      // Critical Section: Re-read manifest from storage to verify revision before storage writes
+      let criticalManifest: any = null;
+      if (await storage.exists(manifestKey)) {
+        const raw = await storage.read(manifestKey);
+        if (raw) {
+          try {
+            criticalManifest = JSON.parse(raw);
+          } catch (err: any) {
+            throw new Error(`Failed to parse critical manifest for ${slug}: ${err.message}`);
+          }
+        }
+      }
+
+      if (criticalManifest?.book?.id && rawMeta.id && criticalManifest.book.id !== rawMeta.id) {
+        throw new Error(
+          `Book ID mismatch: slug ${slug} belongs to ${criticalManifest.book.id}, not ${rawMeta.id}`
+        );
+      }
+
+      if (expectedRevision !== undefined) {
+        const currentRevision = criticalManifest?.revision ?? 0;
+        if (currentRevision !== expectedRevision) {
+          throw new Error(`Revision conflict: expected revision ${expectedRevision} but found ${currentRevision}`);
+        }
+      }
+      existingManifest = criticalManifest;
     }
 
     const pkg: NormalizedPackage = await buildNovelPackage(inputDir, existingManifest, isDryRun);
@@ -900,10 +936,10 @@ export async function executePublish(options: {
   } finally {
     if (!isDryRun) {
       if (indexLockAcquired) {
-        try { releaseLibraryIndexLock(); } catch {}
+        try { releaseLibraryIndexLock(locksDir); } catch {}
       }
       if (bookLockAcquired) {
-        try { releaseLock(slug); } catch {}
+        try { releaseLock(slug, locksDir); } catch {}
       }
     }
   }

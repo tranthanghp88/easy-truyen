@@ -52,7 +52,7 @@ export const SignInPage: React.FC = () => {
   return (
     <AuthShell
       title="Đăng nhập"
-      subtitle={isConfigUnavailable ? 'Tính năng đăng nhập tạm thời không khả dụng.' : 'Chào mừng bạn quay lại với Novel Reader.'}
+      subtitle={isConfigUnavailable ? 'Tính năng đăng nhập tạm thời không khả dụng.' : 'Chào mừng bạn quay lại với Easy Truyện.'}
     >
       {isConfigUnavailable ? (
         <div className="auth-alert auth-alert-danger">

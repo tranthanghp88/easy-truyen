@@ -205,12 +205,6 @@ export function useReadingPosition({
           // New chapter or no saved progress
           window.scrollTo(0, 0);
           setProgressPercent(0);
-          progressStorage.saveReading({
-            bookId: book.id,
-            chapterNumber: chapter.number,
-            progressPercent: 0,
-            updatedAt: new Date().toISOString()
-          });
         }
 
         // 100ms buffer for font/viewport stabilize

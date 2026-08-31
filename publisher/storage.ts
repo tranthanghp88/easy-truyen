@@ -66,6 +66,23 @@ export class LocalNovelStorageProvider implements NovelStorageProvider {
     }
   }
 
+  private renameCommitPointWithRetry(tempPath: string, filePath: string): void {
+    // On Windows, the read-only local data server can briefly keep index/manifest
+    // open while a browser request is streaming it. Retry the atomic replacement
+    // instead of surfacing a transient EPERM to the Publisher.
+    const maxAttempts = process.platform === "win32" ? 8 : 1;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        fs.renameSync(tempPath, filePath);
+        return;
+      } catch (error: any) {
+        const retryable = error?.code === "EPERM" || error?.code === "EACCES" || error?.code === "EBUSY";
+        if (!retryable || attempt === maxAttempts) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * attempt);
+      }
+    }
+  }
+
   async read(key: string): Promise<string | null> {
     const filePath = this.getSafeFilePath(key);
     try {
@@ -104,7 +121,7 @@ export class LocalNovelStorageProvider implements NovelStorageProvider {
         fs.writeSync(fd, buffer, 0, buffer.length);
         fs.fsyncSync(fd);
         fs.closeSync(fd);
-        fs.renameSync(tempPath, filePath);
+        this.renameCommitPointWithRetry(tempPath, filePath);
       } catch (err) {
         if (fs.existsSync(tempPath)) {
           try { fs.unlinkSync(tempPath); } catch {}

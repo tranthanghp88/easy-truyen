@@ -27,7 +27,7 @@ export function Header() {
   return (
     <header className="topbar">
       <Link className="brand" to="/">
-        <span>V</span> Văn phòng đọc
+        <span>E</span> Easy Truyện
       </Link>
       <nav>
         <NavLink to="/">Thư viện</NavLink>

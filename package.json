@@ -20,7 +20,8 @@
     "publish:local": "tsx publisher/cli.ts publish",
     "publish:dry-run": "tsx publisher/cli.ts publish --dry-run",
     "publish:rollback": "tsx publisher/cli.ts rollback",
-    "test:publisher": "tsx --test tests/unit/publisher.test.ts",
+    "test:publisher": "tsx --test tests/unit/publisher.test.ts tests/unit/publisher-bridge.test.ts",
+    "server:publisher": "tsx publisher/server.ts",
     "test:db": "supabase test db",
     "test:concurrency": "tsx --test tests/integration/db_concurrency.test.ts",
     "test:concurrency:required": "tsx --test tests/integration/db_concurrency.test.ts"
