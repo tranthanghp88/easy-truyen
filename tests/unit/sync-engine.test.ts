@@ -4,6 +4,7 @@ import { setStorageScope } from "../../src/services/storageScope";
 import { SyncLeaseManager } from "../../src/services/syncLease";
 import { syncOutbox } from "../../src/services/syncOutbox";
 import { SyncEngine } from "../../src/services/syncEngine";
+import { SyncTransportError } from "../../src/services/supabaseSyncTransport";
 import type { SyncMutation, SyncTransport, SyncTransportResult } from "../../src/services/syncTypes";
 
 // Mock localStorage for Node test environment
@@ -52,6 +53,24 @@ class MockTransport implements SyncTransport {
       throw err;
     }
     return this.response;
+  }
+}
+
+class PullFailingTransport extends MockTransport {
+  public constructor(private readonly pullError: SyncTransportError) {
+    super();
+  }
+
+  public async getSnapshotCutoff(_signal: AbortSignal): Promise<string> {
+    throw this.pullError;
+  }
+
+  public async listDomainPage(): Promise<never> {
+    throw new Error("unreachable");
+  }
+
+  public async getReadingHistorySnapshot(): Promise<unknown[]> {
+    return [];
   }
 }
 
@@ -284,4 +303,90 @@ test("Engine - blocks mutation and isolates on permanent error", async (t) => {
   assert.ok(blocked);
   assert.strictEqual(blocked?.status, "blocked");
   assert.strictEqual(blocked?.blockedReason, "permanent-error");
+});
+
+test("Engine - schedules retry and exposes retry-wait on transient pull failure", async (t) => {
+  localStorage.clear();
+  const userId = "user_123";
+  const tabId = "tab-pull-transient";
+  setStorageScope({ kind: "user", userId });
+  await syncOutbox.initialize(userId);
+
+  const lease = new SyncLeaseManager(userId, tabId);
+  let engine: SyncEngine | null = null;
+  t.after(() => {
+    engine?.stop();
+    lease.release();
+  });
+  await lease.acquire();
+
+  const statuses: string[] = [];
+  const scheduledDelays: number[] = [];
+  engine = new SyncEngine({
+    userId,
+    tabId,
+    outbox: syncOutbox,
+    lease,
+    transport: new PullFailingTransport(
+      new SyncTransportError("transient", "temporary pull failure", 503)
+    ),
+    scheduler: {
+      setTimeout: (cb: () => void, ms: number) => {
+        scheduledDelays.push(ms);
+        if (ms === 0) return setTimeout(cb, 0);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer),
+    },
+    statusListener: (status) => statuses.push(status),
+  });
+
+  await engine.start();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.ok(statuses.includes("retry-wait"));
+  assert.ok(scheduledDelays.includes(10_000));
+});
+
+test("Engine - fails closed on pull contract failure", async (t) => {
+  localStorage.clear();
+  const userId = "user_123";
+  const tabId = "tab-pull-contract";
+  setStorageScope({ kind: "user", userId });
+  await syncOutbox.initialize(userId);
+
+  const lease = new SyncLeaseManager(userId, tabId);
+  let engine: SyncEngine | null = null;
+  t.after(() => {
+    engine?.stop();
+    lease.release();
+  });
+  await lease.acquire();
+
+  const statuses: string[] = [];
+  const scheduledDelays: number[] = [];
+  engine = new SyncEngine({
+    userId,
+    tabId,
+    outbox: syncOutbox,
+    lease,
+    transport: new PullFailingTransport(
+      new SyncTransportError("contract", "invalid pull response", 502)
+    ),
+    scheduler: {
+      setTimeout: (cb: () => void, ms: number) => {
+        scheduledDelays.push(ms);
+        if (ms === 0) return setTimeout(cb, 0);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer),
+    },
+    statusListener: (status) => statuses.push(status),
+  });
+
+  await engine.start();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.strictEqual(statuses.at(-1), "error");
+  assert.ok(!scheduledDelays.includes(10_000));
 });

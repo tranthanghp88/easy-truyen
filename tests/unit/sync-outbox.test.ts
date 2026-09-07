@@ -246,6 +246,22 @@ test("Outbox - listReady, markSyncing, acknowledge, scheduleRetry, block, recove
     JSON.stringify(m3)
   );
 
+  localStorage.setItem(
+    "novel-reader:user:user_123:sync-lease:v1",
+    JSON.stringify({
+      formatVersion: 1,
+      ownerTabId: "tab-2",
+      leaseToken: "550e8400-e29b-41d4-a716-446655440099",
+      acquiredAt: new Date().toISOString(),
+      heartbeatAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 20_000).toISOString(),
+    })
+  );
+  await syncOutbox.recoverInterrupted("user_123", "tab-1");
+  const protectedByForeignLease = await syncOutbox.get("user_123", m3.mutationId);
+  assert.strictEqual(protectedByForeignLease?.status, "syncing");
+
+  localStorage.removeItem("novel-reader:user:user_123:sync-lease:v1");
   await syncOutbox.recoverInterrupted("user_123", "tab-1");
   const m3Retrieved = await syncOutbox.get("user_123", m3.mutationId);
   assert.strictEqual(m3Retrieved?.status, "pending");

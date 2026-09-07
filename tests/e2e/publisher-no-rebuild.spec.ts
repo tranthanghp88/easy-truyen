@@ -6,6 +6,19 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { execSync, spawn, type ChildProcess } from "node:child_process";
 
+async function stopChildProcess(child: ChildProcess | undefined): Promise<void> {
+  if (!child || child.exitCode !== null) return;
+
+  await new Promise<void>((resolve) => {
+    const timeout = setTimeout(resolve, 5000);
+    child.once("exit", () => {
+      clearTimeout(timeout);
+      resolve();
+    });
+    child.kill();
+  });
+}
+
 // Helper to compute sha256 hash of a file
 function getFileHash(filePath: string): string {
   const content = fs.readFileSync(filePath);
@@ -51,7 +64,10 @@ test.describe("Publisher E2E No-Rebuild & Refresh Suite", () => {
 
     // 5. Start Production Preview Server on port 3006
     console.log("Starting production preview server on port 3006...");
-    previewProcess = spawn("npx", ["vite", "preview", "--host", "127.0.0.1", "--port", "3006"], { shell: true });
+    previewProcess = spawn(
+      process.execPath,
+      [path.resolve("node_modules/vite/bin/vite.js"), "preview", "--host", "127.0.0.1", "--port", "3006"],
+    );
     
     // Poll until preview server is ready
     let previewReady = false;
@@ -71,7 +87,7 @@ test.describe("Publisher E2E No-Rebuild & Refresh Suite", () => {
 
     // 6. Start local data server on port 3001
     console.log("Starting local data server on port 3001...");
-    localServerProcess = spawn("node", ["scripts/local-data-server.js"], {
+    localServerProcess = spawn(process.execPath, ["scripts/local-data-server.js"], {
       env: {
         ...process.env,
         NOVEL_LOCAL_STORAGE_PATH: tempStorageDir
@@ -116,12 +132,8 @@ test.describe("Publisher E2E No-Rebuild & Refresh Suite", () => {
 
   test.afterAll(async () => {
     // Terminate processes
-    if (previewProcess) {
-      try { previewProcess.kill(); } catch {}
-    }
-    if (localServerProcess) {
-      try { localServerProcess.kill(); } catch {}
-    }
+    await stopChildProcess(previewProcess);
+    await stopChildProcess(localServerProcess);
 
     // Restore or remove config.json
     try {

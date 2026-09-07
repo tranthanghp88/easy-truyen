@@ -1,7 +1,10 @@
 export interface SyncEventMessage {
-  type: "outbox-changed" | "lease-changed" | "sync-status-changed" | "engine-stopped";
+  type: "outbox-changed" | "lease-changed" | "sync-status-changed" | "engine-stopped" | "conflict-changed" | "pull-completed";
   userId: string;
   mutationId?: string;
+  domain?: string;
+  entityKey?: string;
+  cutoff?: string;
   timestamp: string;
 }
 

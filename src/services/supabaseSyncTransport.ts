@@ -532,4 +532,225 @@ export class SupabaseSyncTransport implements SyncTransport {
       current,
     };
   }
+
+  private getClient() {
+    if (!supabase) {
+      throw new SyncTransportError("permanent", "Supabase client unconfigured", 500);
+    }
+    return supabase;
+  }
+
+  public async getSnapshotCutoff(signal: AbortSignal): Promise<string> {
+    if (signal.aborted) {
+      throw new SyncTransportError("aborted", "The operation was aborted.", 499);
+    }
+    const client = this.getClient();
+    const res = await (client.rpc("get_sync_snapshot_cutoff") as ReturnType<typeof client.rpc> & { abortSignal: (s: AbortSignal) => Promise<{ data: unknown; error: { message?: string } | null; status: number }> }).abortSignal(signal);
+    if (res.error) {
+      if (res.status === 401) {
+        throw new SyncTransportError("auth", safeErrorMessage("auth"), 401);
+      }
+      throw new SyncTransportError("transient", res.error.message || "Failed to fetch snapshot cutoff", res.status || 500);
+    }
+    if (!res.data || typeof res.data !== "string" || Number.isNaN(Date.parse(res.data))) {
+      throw new SyncTransportError("contract", "Invalid snapshot cutoff returned from database", 502);
+    }
+    return res.data;
+  }
+
+  public async listDomainPage(
+    domain: SyncDomain,
+    window: { lastCompletedCutoff: string | null; currentCutoff: string },
+    cursor: { updatedAt: string; id: string } | null,
+    limit: number,
+    signal: AbortSignal
+  ): Promise<{ items: Array<{ domain: SyncDomain; entityKey: string; serverRevision: number; current: unknown; updatedAt: string; id: string }>; nextCursor: { updatedAt: string; id: string } | null; hasMore: boolean }> {
+    if (signal.aborted) {
+      throw new SyncTransportError("aborted", "The operation was aborted.", 499);
+    }
+    let tableName = "";
+    switch (domain) {
+      case "reading-progress": tableName = "reading_progress"; break;
+      case "speech-progress": tableName = "speech_progress"; break;
+      case "chapter-state": tableName = "chapter_states"; break;
+      case "bookmark": tableName = "bookmarks"; break;
+      case "user-setting": tableName = "user_settings"; break;
+      default:
+        throw new SyncTransportError("contract", "Domain does not support keyset pagination: " + domain, 400);
+    }
+
+    const client = this.getClient();
+
+    const filterQuery = (client.from(tableName) as unknown as { select: (cols: string) => { lte: (col: string, val: string) => unknown } })
+      .select("*") as unknown as Record<string, unknown>;
+
+    let q = (filterQuery as { lte: (c: string, v: string) => Record<string, unknown> }).lte("updated_at", window.currentCutoff);
+
+    if (window.lastCompletedCutoff) {
+      q = (q as { gt: (c: string, v: string) => Record<string, unknown> }).gt("updated_at", window.lastCompletedCutoff);
+    }
+
+    if (cursor) {
+      q = (q as { or: (cond: string) => Record<string, unknown> }).or(`updated_at.gt.${cursor.updatedAt},and(updated_at.eq.${cursor.updatedAt},id.gt.${cursor.id})`);
+    }
+
+    const orderedQuery = (q as { order: (c: string, o: { ascending: boolean }) => Record<string, unknown> }).order("updated_at", { ascending: true });
+    const doubleOrderedQuery = (orderedQuery as { order: (c: string, o: { ascending: boolean }) => Record<string, unknown> }).order("id", { ascending: true });
+    const limitedQuery = (doubleOrderedQuery as { limit: (n: number) => { abortSignal: (s: AbortSignal) => Promise<{ data: Array<Record<string, unknown>> | null; error: { message?: string } | null; status: number }> } }).limit(limit + 1);
+
+    const res = await limitedQuery.abortSignal(signal);
+    if (res.error) {
+      if (res.status === 401) throw new SyncTransportError("auth", safeErrorMessage("auth"), 401);
+      throw new SyncTransportError("transient", res.error.message || "Failed to list domain page", res.status || 500);
+    }
+
+    const rows = (res.data || []) as Array<Record<string, unknown>>;
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+
+    const items: Array<{ domain: SyncDomain; entityKey: string; serverRevision: number; current: unknown; updatedAt: string; id: string }> = [];
+    for (const dbRow of pageRows) {
+      if (typeof dbRow.updated_at !== "string" || typeof dbRow.id !== "string" || typeof dbRow.server_revision !== "number") {
+        throw new SyncTransportError("contract", "Database row missing required keyset/revision fields", 502);
+      }
+
+      let entityKey = "";
+      let current: unknown = null;
+
+      switch (domain) {
+        case "reading-progress": {
+          const payload: ReadingProgressPayload = {
+            chapterId: dbRow.chapter_id as string,
+            chapterNumber: dbRow.chapter_number as number,
+            progressPercent: (dbRow.progress_percent as number) / 100,
+            paragraphIndex: dbRow.paragraph_index as number,
+            paragraphOffset: dbRow.paragraph_offset as number,
+            paragraphFingerprint: dbRow.paragraph_fingerprint as string,
+            clientMutatedAt: (dbRow.client_mutated_at || dbRow.updated_at) as string,
+          };
+          if (!validateReadingProgressPayload(payload)) {
+            throw new SyncTransportError("contract", "Pulled row fails reading progress validation", 502);
+          }
+          entityKey = dbRow.book_id as string;
+          current = { bookId: dbRow.book_id, ...payload };
+          break;
+        }
+        case "speech-progress": {
+          const payload: SpeechProgressPayload = {
+            chapterId: dbRow.chapter_id as string,
+            chapterNumber: dbRow.chapter_number as number,
+            paragraphIndex: dbRow.paragraph_index as number,
+            paragraphCount: dbRow.paragraph_count as number,
+            playbackRate: dbRow.playback_rate as number,
+            autoNext: dbRow.auto_next as boolean,
+            voiceLocale: dbRow.voice_locale as string,
+            clientMutatedAt: (dbRow.client_mutated_at || dbRow.updated_at) as string,
+          };
+          if (!validateSpeechProgressPayload(payload)) {
+            throw new SyncTransportError("contract", "Pulled row fails speech progress validation", 502);
+          }
+          entityKey = dbRow.book_id as string;
+          current = { bookId: dbRow.book_id, ...payload };
+          break;
+        }
+        case "chapter-state": {
+          const payload: ChapterStatePayload = {
+            chapterId: dbRow.chapter_id as string,
+            chapterNumber: dbRow.chapter_number as number,
+            status: dbRow.status as "reading" | "completed",
+          };
+          if (!validateChapterStatePayload(payload)) {
+            throw new SyncTransportError("contract", "Pulled row fails chapter state validation", 502);
+          }
+          entityKey = `${dbRow.book_id}:${dbRow.chapter_id}`;
+          current = { chapterId: dbRow.chapter_id, chapterNumber: dbRow.chapter_number, status: dbRow.status, updatedAt: dbRow.updated_at };
+          break;
+        }
+        case "bookmark": {
+          const payload: BookmarkPayload = {
+            bookmarkId: dbRow.id as string,
+            bookId: dbRow.book_id as string,
+            chapterId: dbRow.chapter_id as string,
+            chapterNumber: dbRow.chapter_number as number,
+            paragraphIndex: dbRow.paragraph_index as number,
+            note: dbRow.note as string,
+            createdAt: dbRow.created_at as string,
+            isDeleted: dbRow.deleted_at !== null,
+          };
+          if (!validateBookmarkPayload(payload)) {
+            throw new SyncTransportError("contract", "Pulled row fails bookmark validation", 502);
+          }
+          entityKey = dbRow.id as string;
+          current = { id: dbRow.id, ...payload };
+          break;
+        }
+        case "user-setting": {
+          const payload: UserSettingPayload = {
+            settingKey: dbRow.setting_key as "theme" | "fontSize" | "width" | "preferredVoiceLocale",
+            settingValue: dbRow.setting_value,
+            clientMutatedAt: dbRow.updated_at as string,
+          };
+          if (!validateUserSettingPayload(payload)) {
+            throw new SyncTransportError("contract", "Pulled row fails user setting validation", 502);
+          }
+          entityKey = dbRow.setting_key as string;
+          current = payload;
+          break;
+        }
+      }
+
+      items.push({
+        domain,
+        entityKey,
+        serverRevision: dbRow.server_revision as number,
+        current,
+        updatedAt: dbRow.updated_at as string,
+        id: dbRow.id as string,
+      });
+    }
+
+    const lastItem = items.length > 0 ? items[items.length - 1] : null;
+    const nextCursor = lastItem ? { updatedAt: lastItem.updatedAt, id: lastItem.id } : null;
+
+    return { items, nextCursor, hasMore };
+  }
+
+  public async getReadingHistorySnapshot(signal: AbortSignal): Promise<Array<Record<string, unknown>>> {
+    if (signal.aborted) {
+      throw new SyncTransportError("aborted", "The operation was aborted.", 499);
+    }
+    const client = this.getClient();
+    const query = (client.from("reading_history") as unknown as { select: (cols: string) => { order: (col: string, opts: { ascending: boolean }) => { limit: (n: number) => { abortSignal: (s: AbortSignal) => Promise<{ data: Array<Record<string, unknown>> | null; error: { message?: string } | null; status: number }> } } } })
+      .select("*")
+      .order("visited_at", { ascending: false })
+      .limit(200);
+
+    const res = await query.abortSignal(signal);
+    if (res.error) {
+      if (res.status === 401) throw new SyncTransportError("auth", safeErrorMessage("auth"), 401);
+      throw new SyncTransportError("transient", res.error.message || "Failed to fetch reading history snapshot", res.status || 500);
+    }
+
+    const rows = (res.data || []) as Array<Record<string, unknown>>;
+    const items: Array<Record<string, unknown>> = [];
+    for (const dbRow of rows) {
+      const payload: ReadingHistoryPayload = {
+        bookTitle: dbRow.book_title as string,
+        bookCover: dbRow.book_cover as string,
+        bookAuthor: dbRow.book_author as string,
+        chapterId: dbRow.chapter_id as string,
+        chapterNumber: dbRow.chapter_number as number,
+        progressPercent: (dbRow.progress_percent as number) / 100,
+        visitedAt: dbRow.visited_at as string,
+      };
+      if (!validateReadingHistoryPayload(payload)) {
+        throw new SyncTransportError("contract", "Pulled reading history row fails validation", 502);
+      }
+      items.push({
+        bookId: dbRow.book_id,
+        ...payload,
+      });
+    }
+    return items;
+  }
 }

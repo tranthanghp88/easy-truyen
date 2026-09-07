@@ -439,13 +439,18 @@ test("P0 - Old Lease Cleanup does not release New Lease", async () => {
   const token1 = lease1.getCurrentToken();
   assert.ok(token1);
 
-  // lease2 acquires a new lease (takes over lease key)
-  await lease2.acquire();
+  // A duplicate manager cannot rotate a live token, even in the same tab.
+  assert.strictEqual(await lease2.acquire(), false);
+  assert.strictEqual(lease2.getCurrentToken(), null);
+
+  // Once the original owner releases, the replacement manager can acquire.
+  lease1.release();
+  assert.strictEqual(await lease2.acquire(), true);
   const token2 = lease2.getCurrentToken();
   assert.ok(token2);
   assert.notStrictEqual(token1, token2);
 
-  // Call release on the old lease manager instance
+  // A stale repeated cleanup from the old manager must not remove the new lease.
   lease1.release();
 
   // Verify that the active lease of lease2 was NOT removed from localStorage
@@ -581,18 +586,56 @@ test("P0 - Atomic apply-and-ack rollback on write failures", async () => {
     originalSetItem.call(localStorage, k, v);
   };
 
-  await assert.rejects(
-    syncOutbox.acknowledgeAttempt(userId, tabId, mutation.mutationId, attemptId, leaseToken, activeAuthGen, "applied", 5, serverVal, signal),
-    /Quota exceeded/
-  );
-
-  // Restore setItem
-  localStorage.setItem = originalSetItem;
+  try {
+    await assert.rejects(
+      syncOutbox.acknowledgeAttempt(userId, tabId, mutation.mutationId, attemptId, leaseToken, activeAuthGen, "applied", 5, serverVal, signal),
+      /Quota exceeded/
+    );
+  } finally {
+    localStorage.setItem = originalSetItem;
+  }
 
   // Verify rollback: mutation remains in outbox and progress local storage was not updated
   const localKey = `novel-reader:user:${userId}:reading-progress:v2`;
   assert.strictEqual(localStorage.getItem(localKey), null);
   assert.ok(localStorage.getItem(key));
+
+  // A failure after the domain apply (compare-and-delete) must roll back every
+  // owner, not only the outbox record.
+  const metadataKey = `novel-reader:user:${userId}:sync-metadata:v1`;
+  const originalRemoveItem = localStorage.removeItem;
+  let ignoredDelete = false;
+  localStorage.removeItem = (candidateKey: string) => {
+    if (candidateKey === key && !ignoredDelete) {
+      ignoredDelete = true;
+      return;
+    }
+    originalRemoveItem.call(localStorage, candidateKey);
+  };
+
+  try {
+    await assert.rejects(
+      syncOutbox.acknowledgeAttempt(
+        userId,
+        tabId,
+        mutation.mutationId,
+        attemptId,
+        leaseToken,
+        activeAuthGen,
+        "applied",
+        5,
+        serverVal,
+        signal
+      ),
+      /Outbox delete verification failed/
+    );
+  } finally {
+    localStorage.removeItem = originalRemoveItem;
+  }
+
+  assert.strictEqual(localStorage.getItem(localKey), null);
+  assert.strictEqual(localStorage.getItem(metadataKey), null);
+  assert.strictEqual(localStorage.getItem(key), JSON.stringify(mutation));
 });
 
 test("P0 - Conflict snapshot persistence", async (t) => {
@@ -784,13 +827,15 @@ test("P1 - Speech progress voiceURI preservation", async () => {
   localStorage.setItem(key, JSON.stringify(mutation));
 
   // Initialize local speech state with voiceURI (which is device specific)
-  const localKey = `novel-reader:user:${userId}:device-speech-progress:v1`;
+  const localKey = `novel-reader:user:${userId}:speech-progress:v1`;
   const initialLocal = {
     "book-1": {
       bookId: "book-1",
       chapterNumber: 2,
       paragraphIndex: 1,
+      paragraphCount: 10,
       playbackRate: 1.0,
+      autoNext: true,
       voiceURI: "Microsoft Anvi - Vietnamese (Local)", // device specific
       updatedAt: new Date(Date.now() - 10000).toISOString(),
     }

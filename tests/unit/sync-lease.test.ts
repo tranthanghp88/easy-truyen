@@ -58,6 +58,24 @@ test("Lease - prevents acquisition by another tab if active lease exists", async
   manager1.release();
 });
 
+test("Lease - prevents a duplicate manager in the same tab from rotating a live token", async () => {
+  localStorage.clear();
+  setStorageScope({ kind: "user", userId: "user_123" });
+
+  const manager1 = new SyncLeaseManager("user_123", "tab-1");
+  const duplicateManager = new SyncLeaseManager("user_123", "tab-1");
+
+  assert.strictEqual(await manager1.acquire(), true);
+  const originalToken = manager1.getCurrentToken();
+  assert.ok(originalToken);
+
+  assert.strictEqual(await duplicateManager.acquire(), false);
+  assert.strictEqual(manager1.hasLease(), true);
+  assert.strictEqual(manager1.getCurrentToken(), originalToken);
+
+  manager1.release();
+});
+
 test("Lease - another tab can acquire after expiration", async () => {
   localStorage.clear();
   setStorageScope({ kind: "user", userId: "user_123" });

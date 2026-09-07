@@ -25,6 +25,6 @@ export default defineConfig({
     reuseExistingServer: false,
     stdout: "ignore",
     stderr: "pipe",
-    timeout: 60000,
+    timeout: 120000,
   },
 });

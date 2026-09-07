@@ -93,6 +93,39 @@ test("Domain Validator - User Settings Payload", () => {
   assert.strictEqual(validateDomainPayload("user-setting", valid), true);
   assert.strictEqual(validateDomainPayload("user-setting", { ...valid, settingValue: 10 }), false); // under min 12
   assert.strictEqual(validateDomainPayload("user-setting", { ...valid, settingKey: "invalidKey" }), false);
+  assert.strictEqual(validateDomainPayload("user-setting", {
+    settingKey: "preferredVoiceLocale",
+    settingValue: "vi-VN",
+    clientMutatedAt: valid.clientMutatedAt,
+  }), true);
+  assert.strictEqual(validateDomainPayload("user-setting", {
+    settingKey: "voiceURI",
+    settingValue: "device-only-voice",
+    clientMutatedAt: valid.clientMutatedAt,
+  }), false);
+});
+
+test("Domain Validators - Chapter, Bookmark and Reading History contracts", () => {
+  const now = new Date().toISOString();
+  const chapter = { chapterId: "stable-chapter-id", chapterNumber: 2, status: "completed" };
+  assert.strictEqual(validateDomainPayload("chapter-state", chapter), true);
+  assert.strictEqual(validateDomainPayload("chapter-state", { ...chapter, status: "unread" }), false);
+
+  const bookmark = {
+    bookmarkId: "550e8400-e29b-41d4-a716-446655440001", bookId: "stable-book-id",
+    chapterId: "stable-chapter-id", chapterNumber: 2, paragraphIndex: 4,
+    note: "Ghi chú", createdAt: now, isDeleted: false,
+  };
+  assert.strictEqual(validateDomainPayload("bookmark", bookmark), true);
+  assert.strictEqual(validateDomainPayload("bookmark", { ...bookmark, bookmarkId: "not-a-uuid" }), false);
+  assert.strictEqual(validateDomainPayload("bookmark", { ...bookmark, isDeleted: true }), true);
+
+  const history = {
+    bookTitle: "Book", bookCover: "", bookAuthor: "Author", chapterId: "stable-chapter-id",
+    chapterNumber: 2, progressPercent: 0.75, visitedAt: now,
+  };
+  assert.strictEqual(validateDomainPayload("reading-history", history), true);
+  assert.strictEqual(validateDomainPayload("reading-history", { ...history, progressPercent: 75 }), false);
 });
 
 test("Unresolved Queue - persists writes when offline and retries when online", async () => {

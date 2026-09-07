@@ -131,15 +131,13 @@ export function ReaderPage() {
   }, [settings.theme]);
 
   useEffect(() => {
-    const syncTheme = () => {
-      const themeId = progressStorage.getThemeId();
-      if (themeId !== settings.theme) {
-        setSettings(prev => ({ ...prev, theme: themeId as ReaderSettings["theme"] }));
-      }
+    const syncSettings = () => {
+      const latest = progressStorage.getSettings();
+      setSettings(latest);
     };
-    window.addEventListener("novel-theme", syncTheme);
-    return () => window.removeEventListener("novel-theme", syncTheme);
-  }, [settings.theme]);
+    window.addEventListener("novel-theme", syncSettings);
+    return () => window.removeEventListener("novel-theme", syncSettings);
+  }, []);
 
   const updateSettings = (nextSetting: Partial<ReaderSettings>) => {
     const value = { ...settings, ...nextSetting };

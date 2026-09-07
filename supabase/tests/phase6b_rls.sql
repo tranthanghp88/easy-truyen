@@ -74,8 +74,24 @@ SELECT ok(NOT pg_catalog.has_function_privilege('anon', signature, 'EXECUTE')
           signature::text || ' denies anon and PUBLIC execution')
 FROM phase6b_rpc;
 
--- Anonymous users cannot read any private table.
+-- Check cutoff function security mode (SECURITY INVOKER)
+SELECT ok(NOT p.prosecdef, 'get_sync_snapshot_cutoff is SECURITY INVOKER')
+FROM pg_catalog.pg_proc p WHERE p.oid = 'public.get_sync_snapshot_cutoff()'::regprocedure;
+
+-- Keyset indexes verification
+SELECT has_index('public', tbl, idx, format('Keyset index %s exists on %s', idx, tbl))
+FROM (VALUES
+  ('reading_progress', 'idx_reading_progress_keyset'),
+  ('speech_progress', 'idx_speech_progress_keyset'),
+  ('chapter_states', 'idx_chapter_states_keyset'),
+  ('bookmarks', 'idx_bookmarks_keyset'),
+  ('user_settings', 'idx_user_settings_keyset')
+) AS indexes(tbl, idx);
+
+-- Anonymous users cannot read any private table or call cutoff.
 SET LOCAL ROLE anon;
+SELECT throws_like('SELECT public.get_sync_snapshot_cutoff()', '%permission denied%',
+                   'Anonymous execution of get_sync_snapshot_cutoff is denied');
 SELECT throws_like(format('SELECT * FROM public.%I LIMIT 1', table_name), '%permission denied%',
                    format('Anonymous SELECT is denied on %s', table_name))
 FROM unnest(ARRAY['profiles','reading_progress','speech_progress','chapter_states','bookmarks','reading_history','user_settings']) AS table_name;
@@ -84,6 +100,7 @@ RESET ROLE;
 -- User B cannot see any User A row in all seven RLS tables.
 SET LOCAL ROLE authenticated;
 SELECT pg_catalog.set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-00000000006b","role":"authenticated"}', true);
+SELECT ok(public.get_sync_snapshot_cutoff() IS NOT NULL, 'Authenticated user can call get_sync_snapshot_cutoff');
 SELECT is_empty(format('SELECT 1 FROM public.%I WHERE %I = %L', table_name, owner_column,
                        '00000000-0000-0000-0000-00000000006a'),
                 format('RLS isolates User A rows in %s', table_name))
@@ -133,6 +150,106 @@ SELECT results_eq($$SELECT note FROM public.bookmarks WHERE id='30000000-0000-00
 SELECT pg_catalog.set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-00000000006a","role":"authenticated"}', true);
 SELECT results_eq($$SELECT note FROM public.bookmarks WHERE id='30000000-0000-0000-0000-000000000001'$$,
                   ARRAY['A note'], 'User A bookmark was not changed by User B');
+
+-- Phase 6B.5 domain contract semantics on real authenticated RPCs.
+SELECT results_eq(
+  $$SELECT public.sync_reading_progress('contract-reading','chapter-1',1,0.8,8,0,'forward',now(),
+      '91000000-0000-4000-8000-000000000001',0,false,'92000000-0000-4000-8000-000000000001')->>'status'$$,
+  ARRAY['applied'], 'Reading forward progress is applied');
+SELECT results_eq(
+  $$SELECT public.sync_reading_progress('contract-reading','chapter-1',1,0.2,2,0,'stale',now(),
+      '91000000-0000-4000-8000-000000000002',1,false,'92000000-0000-4000-8000-000000000002')->>'status'$$,
+  ARRAY['unchanged'], 'Stale backward reading progress cannot regress cloud state');
+SELECT results_eq(
+  $$SELECT public.sync_reading_progress('contract-reading','chapter-1',1,0.2,2,0,'rewind',now(),
+      '91000000-0000-4000-8000-000000000003',1,true,'92000000-0000-4000-8000-000000000003')->>'status'$$,
+  ARRAY['applied'], 'Explicit rewind with matching revision is applied');
+SELECT results_eq(
+  $$SELECT public.sync_reading_progress('contract-reading','chapter-1',1,0.1,1,0,'stale-rewind',now(),
+      '91000000-0000-4000-8000-000000000004',1,true,'92000000-0000-4000-8000-000000000004')->>'status'$$,
+  ARRAY['conflict'], 'Explicit rewind with stale revision returns conflict');
+SELECT results_eq(
+  $$SELECT server_revision::text || ':' || progress_percent::text FROM public.reading_progress
+      WHERE book_id='contract-reading'$$,
+  ARRAY['2:0.2'], 'Rejected stale writes do not increase reading revision or change progress');
+
+SELECT results_eq(
+  $$SELECT public.sync_chapter_states('contract-state','chapter-1',1,'completed',
+      '92000000-0000-4000-8000-000000000010')->>'status'$$,
+  ARRAY['applied'], 'Chapter completed state is applied');
+SELECT results_eq(
+  $$SELECT public.sync_chapter_states('contract-state','chapter-1',1,'reading',
+      '92000000-0000-4000-8000-000000000011')->>'status'$$,
+  ARRAY['unchanged'], 'Completed chapter cannot regress to reading');
+SELECT results_eq(
+  $$SELECT status FROM public.chapter_states WHERE book_id='contract-state' AND chapter_id='chapter-1'$$,
+  ARRAY['completed'], 'Completed chapter remains completed');
+
+SELECT results_eq(
+  $$SELECT public.sync_bookmarks('93000000-0000-4000-8000-000000000001','contract-bookmark','chapter-1',1,1,'live',now(),false,
+      '94000000-0000-4000-8000-000000000001')->>'status'$$,
+  ARRAY['applied'], 'Bookmark upsert is applied');
+SELECT results_eq(
+  $$SELECT public.sync_bookmarks('93000000-0000-4000-8000-000000000001','contract-bookmark','chapter-1',1,1,'deleted',now(),true,
+      '94000000-0000-4000-8000-000000000002')->>'status'$$,
+  ARRAY['applied'], 'Bookmark delete creates a tombstone');
+SELECT results_eq(
+  $$SELECT public.sync_bookmarks('93000000-0000-4000-8000-000000000001','contract-bookmark','chapter-1',1,1,'stale resurrection',now(),false,
+      '94000000-0000-4000-8000-000000000003')->>'status'$$,
+  ARRAY['unchanged'], 'Bookmark tombstone rejects a stale resurrection');
+SELECT ok(
+  (SELECT deleted_at IS NOT NULL AND note='deleted' FROM public.bookmarks
+   WHERE id='93000000-0000-4000-8000-000000000001'),
+  'Bookmark tombstone remains authoritative');
+
+SELECT results_eq(
+  $$SELECT public.sync_reading_history('contract-history','History','','Author','chapter-2',2,0.8,
+      '2026-09-02T00:00:00Z','95000000-0000-4000-8000-000000000001')->>'status'$$,
+  ARRAY['applied'], 'Reading history accepts a recent visit');
+SELECT results_eq(
+  $$SELECT public.sync_reading_history('contract-history','History','','Author','chapter-1',1,0.2,
+      '2026-09-01T00:00:00Z','95000000-0000-4000-8000-000000000002')->>'status'$$,
+  ARRAY['unchanged'], 'Older history mutation cannot overwrite a newer visit');
+SELECT results_eq(
+  $$SELECT chapter_number::text || ':' || progress_percent::text FROM public.reading_history
+      WHERE book_id='contract-history'$$,
+  ARRAY['2:0.8'], 'Reading history retains the newer value');
+
+DO $$
+DECLARE i integer;
+BEGIN
+  FOR i IN 1..201 LOOP
+    PERFORM public.sync_reading_history(
+      'bounded-' || i, 'Bounded ' || i, '', 'Author', 'chapter-1', 1, 0.1,
+      pg_catalog.now() - pg_catalog.make_interval(secs => 210 - i),
+      ('96000000-0000-4000-8000-' || pg_catalog.lpad(i::text, 12, '0'))::uuid
+    );
+  END LOOP;
+END $$;
+SELECT is(
+  (SELECT count(*)::integer FROM public.reading_history),
+  200, 'Reading history is bounded to the latest 200 rows per user');
+SELECT results_eq(
+  $$SELECT public.sync_reading_history('bounded-old','Old','','Author','chapter-1',1,0.1,
+      '2020-01-01T00:00:00Z','97000000-0000-4000-8000-000000000001')->>'status'$$,
+  ARRAY['applied_and_pruned'], 'An immediately pruned history mutation returns applied_and_pruned');
+
+SELECT results_eq(
+  $$SELECT public.sync_user_settings('fontSize','18',now(),NULL,
+      '98000000-0000-4000-8000-000000000001')->>'status'$$,
+  ARRAY['applied'], 'A supported fontSize setting is applied');
+SELECT results_eq(
+  $$SELECT public.sync_user_settings('width','720',now(),NULL,
+      '98000000-0000-4000-8000-000000000002')->>'status'$$,
+  ARRAY['applied'], 'A different supported setting key merges independently');
+SELECT results_eq(
+  $$SELECT public.sync_user_settings('fontSize','20',now(),0,
+      '98000000-0000-4000-8000-000000000003')->>'status'$$,
+  ARRAY['conflict'], 'A stale same-key setting mutation returns conflict');
+SELECT throws_like(
+  $$SELECT public.sync_user_settings('voiceURI','"device-only"',now(),NULL,
+      '98000000-0000-4000-8000-000000000004')$$,
+  '%Validation failed%', 'Unsupported device-only setting key is rejected by RPC');
 
 RESET ROLE;
 SELECT * FROM finish();

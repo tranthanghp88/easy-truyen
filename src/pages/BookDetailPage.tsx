@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { BookCover } from "../components/BookCover";
 import { Header } from "../components/Header";
@@ -14,6 +14,17 @@ export function BookDetailPage() {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [jump, setJump] = useState("");
+  const [, setProgressRevision] = useState(0);
+
+  useEffect(() => {
+    const refreshProgress = () => setProgressRevision((revision) => revision + 1);
+    window.addEventListener("novel-progress", refreshProgress);
+    window.addEventListener("novel-bookmarks-update", refreshProgress);
+    return () => {
+      window.removeEventListener("novel-progress", refreshProgress);
+      window.removeEventListener("novel-bookmarks-update", refreshProgress);
+    };
+  }, []);
 
   const limit = 50;
   const offset = (page - 1) * limit;

@@ -1,16 +1,28 @@
 import { buildMutationKey, buildOutboxMetadataKey, buildProcessingLeaseKey, getStorageScope, isValidUserId } from "./storageScope";
-import type { SyncBlockedReason, SyncMutation, SyncQueueSummary } from "./syncTypes";
+import type { SyncBlockedReason, SyncDomain, SyncMutation, SyncQueueSummary } from "./syncTypes";
 import { validateMutation } from "./syncValidators";
 import { acquireWriteLock } from "./syncWriteLock";
 import { saveDomainMetadata } from "./syncMetadata";
 import { getAuthGeneration } from "./syncTab";
 import { markSyncRecovery } from "./syncRecovery";
+import {
+  applyValidatedServerCurrent,
+  captureDomainApplySnapshot,
+  notifyDomainChange,
+  restoreDomainApplySnapshotVerified,
+} from "./syncLocalApply";
 
 const MAX_MUTATION_COUNT = 1000;
 const MAX_QUEUE_BYTES = 1024 * 1024;
 const encoder = new TextEncoder();
 
 type ScanResult = { mutations: SyncMutation[]; invalidCount: number; totalBytes: number };
+
+export interface OutboxMutationSnapshot {
+  userId: string;
+  mutationId: string;
+  raw: string | null;
+}
 
 function prefix(userId: string): string {
   if (!isValidUserId(userId)) throw new Error("Invalid storage user id");
@@ -57,17 +69,40 @@ function restoreRawVerified(key: string, value: string | null): void {
   }
 }
 
-function toLocalCurrentValue(domain: string, currentValue: unknown): unknown {
-  if (!currentValue || typeof currentValue !== "object" || Array.isArray(currentValue)) {
-    return currentValue;
-  }
-  if (domain !== "reading-progress" && domain !== "reading-history") {
-    return currentValue;
-  }
-  const value = currentValue as Record<string, unknown>;
-  if (typeof value.progressPercent !== "number") return currentValue;
-  return { ...value, progressPercent: value.progressPercent * 100 };
+export function captureOutboxMutationSnapshot(
+  userId: string,
+  mutationId: string
+): OutboxMutationSnapshot {
+  return {
+    userId,
+    mutationId,
+    raw: localStorage.getItem(buildMutationKey(userId, mutationId)),
+  };
 }
+
+export function restoreOutboxMutationSnapshotVerified(snapshot: OutboxMutationSnapshot): void {
+  try {
+    restoreRawVerified(buildMutationKey(snapshot.userId, snapshot.mutationId), snapshot.raw);
+  } catch {
+    try { markSyncRecovery("sync-outbox-rollback-failed"); } catch { /* best effort */ }
+    throw new Error("sync-outbox-rollback-failed");
+  }
+}
+
+export function deleteOutboxMutationExactInternal(
+  userId: string,
+  mutationId: string,
+  expectedRaw: string
+): void {
+  const key = buildMutationKey(userId, mutationId);
+  if (localStorage.getItem(key) !== expectedRaw) throw new Error("outbox-identity-mismatch");
+  const mutation = readValid(userId, mutationId);
+  if (!mutation || mutation.mutationId !== mutationId) throw new Error("outbox-identity-mismatch");
+  localStorage.removeItem(key);
+  if (localStorage.getItem(key) !== null) throw new Error("Outbox delete verification failed");
+}
+
+
 
 function scan(userId: string): ScanResult {
   const mutations: SyncMutation[] = [];
@@ -124,7 +159,7 @@ function assertMetadata(userId: string): void {
   }
 }
 
-function notify(userId: string, mutationId?: string): void {
+export function notifyOutboxChanged(userId: string, mutationId?: string): void {
   if (
     typeof window !== "undefined" &&
     typeof window.dispatchEvent === "function" &&
@@ -162,7 +197,8 @@ export function getAllMutationsForUser(userId: string): SyncMutation[] {
 
 export async function enqueueInternal(
   userId: string,
-  input: Omit<SyncMutation, "status" | "retryCount" | "nextRetryAt">
+  input: Omit<SyncMutation, "status" | "retryCount" | "nextRetryAt">,
+  options?: { deferNotification?: boolean }
 ): Promise<SyncMutation> {
   assertMetadata(userId);
   if (localStorage.getItem(buildMutationKey(userId, input.mutationId)) !== null) {
@@ -177,7 +213,7 @@ export async function enqueueInternal(
     throw new Error("outbox-capacity-exceeded");
   }
   writeVerified(userId, mutation);
-  notify(userId, mutation.mutationId);
+  if (!options?.deferNotification) notifyOutboxChanged(userId, mutation.mutationId);
   return mutation;
 }
 
@@ -192,7 +228,7 @@ async function updateMutation(
     if (!mutation) throw new Error("Mutation not found");
     writeVerified(userId, update(mutation));
   });
-  notify(userId, mutationId);
+  notifyOutboxChanged(userId, mutationId);
 }
 
 export const syncOutbox = {
@@ -255,7 +291,7 @@ export const syncOutbox = {
       localStorage.removeItem(key);
       if (localStorage.getItem(key) !== null) throw new Error("Outbox delete verification failed");
     });
-    notify(userId, mutationId);
+    notifyOutboxChanged(userId, mutationId);
   },
 
   async scheduleRetry(
@@ -344,6 +380,15 @@ export const syncOutbox = {
     currentValue: unknown,
     signal: AbortSignal
   ): Promise<void> {
+    const committedDomainNotification: {
+      shouldNotify: boolean;
+      domain: SyncDomain;
+      entityKey: string;
+    } = {
+      shouldNotify: false,
+      domain: "bookmark",
+      entityKey: "",
+    };
     await acquireWriteLock(userId, tabId, async () => {
       if (signal.aborted) throw new Error("aborted");
       if (getAuthGeneration() !== authGeneration) throw new Error("auth-generation-mismatch");
@@ -369,9 +414,11 @@ export const syncOutbox = {
         throw new Error("attempt-mismatch");
       }
 
-      // Newer intent check
+      // Newer intent check & collect rebase mutations
       const allKeys = keys(userId);
       let hasNewerMutation = false;
+      const rebaseItems: Array<{ key: string; backupRaw: string; rebased: SyncMutation }> = [];
+
       for (const k of allKeys) {
         if (k === key) continue;
         const raw = localStorage.getItem(k);
@@ -381,7 +428,10 @@ export const syncOutbox = {
           if (m.domain === mutation.domain && m.entityKey === mutation.entityKey) {
             if (Date.parse(m.createdAt) > Date.parse(mutation.createdAt)) {
               hasNewerMutation = true;
-              break;
+              if (serverRevision !== null && serverRevision !== undefined) {
+                const rebased = { ...m, baseServerRevision: serverRevision, updatedAt: new Date().toISOString() };
+                rebaseItems.push({ key: k, backupRaw: raw, rebased });
+              }
             }
           }
         } catch { /* ignored */ }
@@ -389,133 +439,33 @@ export const syncOutbox = {
 
       const domain = mutation.domain;
       const entityKey = mutation.entityKey;
-      const localCurrentValue = toLocalCurrentValue(domain, currentValue);
-      let shouldApplyCurrent = !hasNewerMutation;
+      const shouldApplyCurrent = !hasNewerMutation;
+      const domainSnapshot = captureDomainApplySnapshot(userId, domain, entityKey);
 
-      let localKey = "";
-      if (domain === "reading-progress") {
-        localKey = `novel-reader:user:${userId}:reading-progress:v2`;
-      } else if (domain === "speech-progress") {
-        localKey = `novel-reader:user:${userId}:device-speech-progress:v1`;
-      } else if (domain === "chapter-state") {
-        localKey = `novel-reader:user:${userId}:chapter-states:v1`;
-      } else if (domain === "bookmark") {
-        localKey = `novel-reader:user:${userId}:bookmarks:v1`;
-      } else if (domain === "reading-history") {
-        localKey = `novel-reader:user:${userId}:reading-history:v1`;
-      } else if (domain === "user-setting") {
-        localKey = entityKey === "theme"
-          ? `novel-reader:user:${userId}:theme:v1`
-          : `novel-reader:user:${userId}:reader-settings:v1`;
+      const snapshotMap = new Map<string, string | null>();
+      snapshotMap.set(key, mutationRaw);
+      for (const item of rebaseItems) {
+        snapshotMap.set(item.key, item.backupRaw);
       }
 
-      const backupLocal = localStorage.getItem(localKey);
-      const metadataKey = `novel-reader:user:${userId}:sync-metadata:v1`;
-      const backupMetadata = localStorage.getItem(metadataKey);
-      const backupMutation = localStorage.getItem(key);
-
-      const localRaw = localStorage.getItem(localKey);
-
       try {
-        if (shouldApplyCurrent && localCurrentValue) {
-          try {
-            if (domain === "reading-progress" || domain === "speech-progress") {
-              const map = localRaw ? JSON.parse(localRaw) as Record<string, { updatedAt?: string }> : {};
-              const existing = map[entityKey];
-              if (existing && existing.updatedAt) {
-                const payloadMutatedAt = (mutation.payload as { clientMutatedAt?: string }).clientMutatedAt;
-                if (payloadMutatedAt && Date.parse(existing.updatedAt) > Date.parse(payloadMutatedAt)) {
-                  shouldApplyCurrent = false;
-                }
-              }
-            }
-          } catch { /* ignored */ }
+        // Rebase newer pending mutations
+        for (const item of rebaseItems) {
+          writeVerified(userId, item.rebased);
         }
 
-        // Apply current server value if safe
         if (shouldApplyCurrent) {
-          if (domain === "reading-history" && _status === "applied_and_pruned") {
-            const list = localRaw ? JSON.parse(localRaw) as unknown[] : [];
-            const index = list.findIndex((h: unknown) => {
-              const hist = h as { bookId: string };
-              return hist && hist.bookId === entityKey;
-            });
-            if (index !== -1) {
-              list.splice(index, 1);
-              localStorage.setItem(localKey, JSON.stringify(list));
-            }
-          } else if (localCurrentValue) {
-            if (domain === "reading-progress") {
-              const map = localRaw ? JSON.parse(localRaw) as Record<string, unknown> : {};
-              map[entityKey] = localCurrentValue;
-              localStorage.setItem(localKey, JSON.stringify(map));
-            } else if (domain === "speech-progress") {
-              const map = localRaw ? JSON.parse(localRaw) as Record<string, Record<string, unknown>> : {};
-              const existing = map[entityKey] || {};
-              map[entityKey] = {
-                ...existing,
-                ...(localCurrentValue as Record<string, unknown>),
-              };
-              localStorage.setItem(localKey, JSON.stringify(map));
-            } else if (domain === "chapter-state") {
-              const [bookId] = entityKey.split(":");
-              const map = localRaw ? JSON.parse(localRaw) as Record<string, Record<number, unknown>> : {};
-              if (!map[bookId]) map[bookId] = {};
-              const p = mutation.payload as { chapterNumber: number };
-              map[bookId][p.chapterNumber] = localCurrentValue;
-              localStorage.setItem(localKey, JSON.stringify(map));
-            } else if (domain === "bookmark") {
-              const list = localRaw ? JSON.parse(localRaw) as unknown[] : [];
-              const newVal = localCurrentValue as { id: string; isDeleted?: boolean };
-              const index = list.findIndex((b: unknown) => {
-                const bm = b as { id: string };
-                return bm && bm.id === newVal.id;
-              });
-              if (newVal.isDeleted) {
-                if (index !== -1) list.splice(index, 1);
-              } else {
-                if (index !== -1) {
-                  list[index] = newVal;
-                } else {
-                  list.push(newVal);
-                }
-              }
-              localStorage.setItem(localKey, JSON.stringify(list));
-            } else if (domain === "reading-history") {
-              const list = localRaw ? JSON.parse(localRaw) as unknown[] : [];
-              const newVal = localCurrentValue as { bookId: string; visitedAt: string };
-              const index = list.findIndex((h: unknown) => {
-                const hist = h as { bookId: string };
-                return hist && hist.bookId === newVal.bookId;
-              });
-              if (index !== -1) {
-                list[index] = newVal;
-              } else {
-                list.push(newVal);
-              }
-              list.sort((a: unknown, b: unknown) => {
-                const ha = a as { visitedAt: string };
-                const hb = b as { visitedAt: string };
-                return Date.parse(hb.visitedAt) - Date.parse(ha.visitedAt);
-              });
-              if (list.length > 200) list.splice(200);
-              localStorage.setItem(localKey, JSON.stringify(list));
-            } else if (domain === "user-setting") {
-              if (entityKey === "theme") {
-                const val = localCurrentValue as { settingValue: string };
-                localStorage.setItem(localKey, JSON.stringify({ themeId: val.settingValue }));
-              } else {
-                const val = localCurrentValue as { settingKey: string; settingValue: unknown };
-                const map = localRaw ? JSON.parse(localRaw) as Record<string, unknown> : {};
-                map[val.settingKey] = val.settingValue;
-                localStorage.setItem(localKey, JSON.stringify(map));
-              }
-            }
-          }
-        }
-
-        // Always save server metadata on applied/duplicate/unchanged/conflict
-        if (domain !== "reading-history") {
+          applyValidatedServerCurrent(
+            userId,
+            domain,
+            entityKey,
+            _status,
+            serverRevision,
+            currentValue,
+            mutationId,
+            { deferNotification: true }
+          );
+        } else if (domain !== "reading-history" && serverRevision !== null) {
           saveDomainMetadata(userId, domain, entityKey, {
             serverRevision,
             lastMutationId: mutationId,
@@ -533,14 +483,26 @@ export const syncOutbox = {
         if (localStorage.getItem(key) !== null) {
           throw new Error("Outbox delete verification failed");
         }
+        if (shouldApplyCurrent) {
+          committedDomainNotification.shouldNotify = true;
+          committedDomainNotification.domain = domain;
+          committedDomainNotification.entityKey = entityKey;
+        }
       } catch (err: unknown) {
-        // Rollback all changes and verify every restore. A failed restore means
-        // local state can no longer be trusted and must enter recovery mode.
+        let rollbackFailed = false;
+        for (const [k, backupVal] of snapshotMap.entries()) {
+          try {
+            restoreRawVerified(k, backupVal);
+          } catch {
+            rollbackFailed = true;
+          }
+        }
         try {
-          restoreRawVerified(localKey, backupLocal);
-          restoreRawVerified(metadataKey, backupMetadata);
-          restoreRawVerified(key, backupMutation);
+          restoreDomainApplySnapshotVerified(domainSnapshot);
         } catch {
+          rollbackFailed = true;
+        }
+        if (rollbackFailed) {
           try { markSyncRecovery("sync-ack-rollback-failed"); } catch { /* best effort */ }
           throw new Error("sync-ack-rollback-failed");
         }
@@ -548,18 +510,49 @@ export const syncOutbox = {
       }
     });
 
-    notify(userId, mutationId);
+    notifyOutboxChanged(userId, mutationId);
+    if (committedDomainNotification.shouldNotify) {
+      notifyDomainChange(
+        userId,
+        committedDomainNotification.domain,
+        committedDomainNotification.entityKey
+      );
+    }
   },
 
   async recoverInterrupted(userId: string, tabId: string): Promise<void> {
     await acquireWriteLock(userId, tabId, async () => {
+      const leaseRaw = localStorage.getItem(buildProcessingLeaseKey(userId));
+      if (leaseRaw) {
+        try {
+          const lease = JSON.parse(leaseRaw) as {
+            formatVersion?: unknown;
+            ownerTabId?: unknown;
+            expiresAt?: unknown;
+          };
+          const expiresAt =
+            typeof lease.expiresAt === "string"
+              ? Date.parse(lease.expiresAt)
+              : Number.NaN;
+          const foreignLeaseIsLive =
+            lease.formatVersion === 1 &&
+            typeof lease.ownerTabId === "string" &&
+            lease.ownerTabId !== tabId &&
+            Number.isFinite(expiresAt) &&
+            Date.now() <= expiresAt;
+          if (foreignLeaseIsLive) return;
+        } catch {
+          // A malformed lease is not authoritative. The lease manager will
+          // replace it before processing resumes.
+        }
+      }
       const result = scan(userId);
       if (result.invalidCount > 0) throw new Error("outbox-corrupted-records");
       for (const mutation of result.mutations) {
         if (mutation.status === "syncing") writeVerified(userId, { ...mutation, status: "pending", processingAttemptId: undefined, updatedAt: new Date().toISOString() });
       }
     });
-    notify(userId);
+    notifyOutboxChanged(userId);
   },
 
   async getSummary(userId: string): Promise<SyncQueueSummary> {

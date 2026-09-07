@@ -101,9 +101,53 @@ export type SyncTransportResult =
       current: unknown;
     };
 
+export interface SyncPullWindow {
+  lastCompletedCutoff: string | null;
+  currentCutoff: string;
+}
+
+export interface SyncPullCursor {
+  updatedAt: string;
+  id: string;
+}
+
+export interface SyncPageResult<T = unknown> {
+  items: T[];
+  nextCursor: SyncPullCursor | null;
+  hasMore: boolean;
+}
+
+export interface SyncPullState {
+  version: 1;
+  lastCompletedCutoff: string | null;
+}
+
+export interface SyncConflictResolution {
+  action: "keep-cloud" | "use-device";
+  conflictId: string;
+}
+
+export interface SyncPulledItem {
+  domain: SyncDomain;
+  entityKey: string;
+  serverRevision: number;
+  current: unknown;
+  updatedAt: string;
+  id: string;
+}
+
 export interface SyncTransport {
   supports(domain: SyncDomain): boolean;
   send(mutation: SyncMutation, signal: AbortSignal): Promise<SyncTransportResult>;
+  getSnapshotCutoff?(signal: AbortSignal): Promise<string>;
+  listDomainPage?(
+    domain: SyncDomain,
+    window: SyncPullWindow,
+    cursor: SyncPullCursor | null,
+    limit: number,
+    signal: AbortSignal
+  ): Promise<SyncPageResult<SyncPulledItem>>;
+  getReadingHistorySnapshot?(signal: AbortSignal): Promise<unknown[]>;
 }
 
 export type SyncStatus =

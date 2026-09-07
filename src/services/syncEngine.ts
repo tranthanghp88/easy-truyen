@@ -2,11 +2,12 @@ import { calculateBackoffDelay, isPermanentError, parseRetryAfter } from "./sync
 import { getPersistenceMode } from "./storage";
 import type { SyncLeaseManager } from "./syncLease";
 import type { syncOutbox } from "./syncOutbox";
-import type { SyncMutation, SyncTransport, SyncStatus } from "./syncTypes";
+import type { SyncMutation, SyncTransport, SyncStatus, SyncDomain } from "./syncTypes";
 import { getAuthGeneration } from "./syncTab";
 import { generateUuid } from "./syncDevice";
-import { saveConflict } from "./syncConflictStore";
+import { saveConflict, rehydrateBlockedEntities } from "./syncConflictStore";
 import { SyncTransportError } from "./supabaseSyncTransport";
+import { SyncPullCoordinator } from "./syncPullCoordinator";
 
 interface SyncEngineDependencies {
   userId: string;
@@ -43,6 +44,8 @@ export class SyncEngine {
   private currentStatus: SyncStatus = "disabled";
   private activeController: AbortController | null = null;
   private blockedEntities: Set<string> = new Set();
+  private loopInFlight = false;
+  private rerunRequested = false;
 
   constructor(deps: SyncEngineDependencies) {
     this.userId = deps.userId;
@@ -80,18 +83,53 @@ export class SyncEngine {
     this.generationId += 1;
     this.updateStatus("idle");
 
+    // Rehydrate blocked entities from conflict store
+    try {
+      this.blockedEntities = rehydrateBlockedEntities(this.userId);
+    } catch {
+      this.active = false;
+      this.updateStatus("disabled");
+      return;
+    }
+
     // Recover any syncing mutations left over from crash
     try {
       await this.outbox.recoverInterrupted(this.userId, this.tabId);
-    } catch { /* ignored */ }
+    } catch {
+      this.active = false;
+      this.updateStatus("error");
+      return;
+    }
 
     this.scheduleNextLoop(0);
+  }
+
+  public unblockEntity(domain: SyncDomain, entityKey: string): void {
+    const key = `${domain}:${entityKey}`;
+    this.blockedEntities.delete(key);
+    if (this.active) {
+      this.scheduleNextLoop(0);
+    }
+  }
+
+  public refreshBlockedEntities(): void {
+    try {
+      this.blockedEntities = rehydrateBlockedEntities(this.userId);
+    } catch {
+      this.stop();
+      this.updateStatus("disabled");
+      return;
+    }
+    if (this.active) {
+      this.scheduleNextLoop(0);
+    }
   }
 
   public stop(): void {
     if (!this.active) return;
     this.active = false;
     this.generationId += 1; // Invalidate current loop callbacks
+    this.rerunRequested = false;
 
     if (this.loopTimer) {
       this.scheduler.clearTimeout(this.loopTimer);
@@ -122,8 +160,37 @@ export class SyncEngine {
     if (!this.active) return;
 
     this.loopTimer = this.scheduler.setTimeout(() => {
-      this.runLoop(this.generationId);
+      void this.runLoopSingleFlight(this.generationId);
     }, delayMs);
+  }
+
+  private async runLoopSingleFlight(genId: number): Promise<void> {
+    if (!this.active || genId !== this.generationId) return;
+    if (this.loopInFlight) {
+      this.rerunRequested = true;
+      return;
+    }
+
+    this.loopInFlight = true;
+    try {
+      await this.runLoop(genId);
+    } catch (error) {
+      console.error("Critical error in engine loop:", error);
+      if (this.active && genId === this.generationId) {
+        this.updateStatus("error");
+        this.scheduleNextLoop(5000);
+      }
+    } finally {
+      this.loopInFlight = false;
+      if (
+        this.rerunRequested &&
+        this.active &&
+        genId === this.generationId
+      ) {
+        this.rerunRequested = false;
+        this.scheduleNextLoop(0);
+      }
+    }
   }
 
   private async runLoop(genId: number): Promise<void> {
@@ -161,13 +228,71 @@ export class SyncEngine {
     });
 
     if (filtered.length === 0) {
+      if (this.transport && typeof this.transport.getSnapshotCutoff === "function") {
+        const leaseToken = this.lease.getCurrentToken();
+        const authGen = getAuthGeneration();
+        if (leaseToken) {
+          const pullController = new AbortController();
+          this.activeController = pullController;
+          try {
+            const coordinator = new SyncPullCoordinator({
+              userId: this.userId,
+              tabId: this.tabId,
+              transport: this.transport,
+              leaseToken,
+              authGeneration: authGen,
+              leaseManager: this.lease,
+            });
+            await coordinator.runPullCycle(pullController.signal);
+          } catch (caught: unknown) {
+            const error = caught instanceof Error ? caught : new Error("sync-pull-error");
+            const guardCancellation =
+              error.message === "aborted" ||
+              error.message === "auth-generation-mismatch" ||
+              error.message === "user-id-mismatch" ||
+              error.message === "lease-token-mismatch";
+            if (!guardCancellation) {
+              const isTransportError =
+                caught instanceof SyncTransportError ||
+                (caught &&
+                  typeof caught === "object" &&
+                  (caught as { name?: string }).name === "SyncTransportError");
+              const transportError = isTransportError ? (caught as SyncTransportError) : null;
+              if (transportError?.kind === "auth") {
+                this.stop();
+                this.updateStatus("auth-required");
+                return;
+              }
+              if (
+                transportError?.kind === "contract" ||
+                transportError?.kind === "permanent" ||
+                getPersistenceMode() === "recovery" ||
+                error.message === "persistence-in-recovery" ||
+                error.message.includes("corrupt")
+              ) {
+                this.stop();
+                this.updateStatus(getPersistenceMode() === "recovery" ? "disabled" : "error");
+                return;
+              }
+              this.updateStatus("retry-wait");
+              this.scheduleNextLoop(10000);
+              return;
+            }
+          } finally {
+            if (this.activeController === pullController) {
+              this.activeController = null;
+            }
+          }
+        }
+      }
+
       const summary = await this.outbox.getSummary(this.userId);
       if (summary.blockedCount > 0) {
         this.updateStatus("blocked");
       } else {
         this.updateStatus("idle");
       }
-      this.scheduleNextLoop(5000);
+      this.scheduleNextLoop(30000);
       return;
     }
 

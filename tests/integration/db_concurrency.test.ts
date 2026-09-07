@@ -182,6 +182,68 @@ test('all sync RPCs are idempotent under real concurrent connections', async (t)
     ];
 
     for (const domain of domains) await raceSameMutation(admin, first, second, domain);
+
+    // Distinct mutations racing on the same reading row may produce applied/applied
+    // or applied/unchanged depending on lock order, but the final value must never
+    // regress below the furthest forward intent.
+    await first.query(
+      "SELECT public.sync_reading_progress($1,$2,1,0.1,1,0,'seed',$3,$4,0,false,$5)",
+      ['race-reading-distinct', 'chapter-1', now, deviceId, '30000000-0000-4000-8000-000000000001'],
+    );
+    await admin.query('BEGIN');
+    await admin.query(
+      "SELECT 1 FROM public.reading_progress WHERE user_id=$1 AND book_id='race-reading-distinct' FOR UPDATE",
+      [userId],
+    );
+    const readingLow = first.query(
+      "SELECT public.sync_reading_progress($1,$2,1,0.2,2,0,'low',$3,$4,1,false,$5) AS result",
+      ['race-reading-distinct', 'chapter-1', now, deviceId, '30000000-0000-4000-8000-000000000002'],
+    );
+    const readingHigh = second.query(
+      "SELECT public.sync_reading_progress($1,$2,1,0.3,3,0,'high',$3,$4,1,false,$5) AS result",
+      ['race-reading-distinct', 'chapter-1', now, deviceId, '30000000-0000-4000-8000-000000000003'],
+    );
+    try {
+      await waitUntilBothCallsAreBlocked(admin);
+    } finally {
+      await admin.query('COMMIT');
+    }
+    await Promise.all([readingLow, readingHigh]);
+    const readingFinal = await admin.query(
+      "SELECT progress_percent, paragraph_index FROM public.reading_progress WHERE user_id=$1 AND book_id='race-reading-distinct'",
+      [userId],
+    );
+    assert.equal(readingFinal.rows[0]?.progress_percent, 0.3);
+    assert.equal(readingFinal.rows[0]?.paragraph_index, 3);
+
+    await first.query(
+      "SELECT public.sync_speech_progress($1,$2,1,1,10,1,true,$3,0,'vi-VN',false,$4)",
+      ['race-speech-distinct', 'chapter-1', now, '30000000-0000-4000-8000-000000000011'],
+    );
+    await admin.query('BEGIN');
+    await admin.query(
+      "SELECT 1 FROM public.speech_progress WHERE user_id=$1 AND book_id='race-speech-distinct' FOR UPDATE",
+      [userId],
+    );
+    const speechLow = first.query(
+      "SELECT public.sync_speech_progress($1,$2,1,2,10,1,true,$3,1,'vi-VN',false,$4) AS result",
+      ['race-speech-distinct', 'chapter-1', now, '30000000-0000-4000-8000-000000000012'],
+    );
+    const speechHigh = second.query(
+      "SELECT public.sync_speech_progress($1,$2,1,3,10,1,true,$3,1,'vi-VN',false,$4) AS result",
+      ['race-speech-distinct', 'chapter-1', now, '30000000-0000-4000-8000-000000000013'],
+    );
+    try {
+      await waitUntilBothCallsAreBlocked(admin);
+    } finally {
+      await admin.query('COMMIT');
+    }
+    await Promise.all([speechLow, speechHigh]);
+    const speechFinal = await admin.query(
+      "SELECT paragraph_index FROM public.speech_progress WHERE user_id=$1 AND book_id='race-speech-distinct'",
+      [userId],
+    );
+    assert.equal(speechFinal.rows[0]?.paragraph_index, 3);
   } finally {
     await admin.query('ROLLBACK').catch(() => undefined);
     await admin.query('DELETE FROM auth.users WHERE id = $1', [userId]).catch(() => undefined);

@@ -36,8 +36,6 @@ export class SyncLeaseManager {
           Date.now() > Date.parse(lease.expiresAt)
         ) {
           canAcquire = true;
-        } else if (lease.ownerTabId === this.tabId) {
-          canAcquire = true; // Already owned
         }
       } catch {
         canAcquire = true;
@@ -97,6 +95,11 @@ export class SyncLeaseManager {
 
   public getCurrentToken(): string | null {
     return this.active ? this.leaseToken : null;
+  }
+
+  public isCurrentToken(token: string): boolean {
+    if (!token || !this.hasLease()) return false;
+    return this.leaseToken === token;
   }
 
   public release(): void {
