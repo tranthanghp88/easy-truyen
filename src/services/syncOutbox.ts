@@ -555,6 +555,17 @@ export const syncOutbox = {
     notifyOutboxChanged(userId);
   },
 
+  getCapacityUsage(userId: string): { totalBytes: number; itemCount: number; isOverCapacity: boolean; remainingItems: number; remainingBytes: number } {
+    const result = scan(userId);
+    return {
+      totalBytes: result.totalBytes,
+      itemCount: result.mutations.length,
+      isOverCapacity: result.totalBytes >= MAX_QUEUE_BYTES || result.mutations.length >= MAX_MUTATION_COUNT,
+      remainingItems: Math.max(0, MAX_MUTATION_COUNT - result.mutations.length),
+      remainingBytes: Math.max(0, MAX_QUEUE_BYTES - result.totalBytes),
+    };
+  },
+
   async getSummary(userId: string): Promise<SyncQueueSummary> {
     const result = scan(userId);
     return {

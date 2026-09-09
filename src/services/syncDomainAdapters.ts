@@ -12,7 +12,7 @@ import type {
   SpeechProgressPayload,
   UserSettingPayload,
 } from "./syncDomainTypes";
-import { getStorageScope } from "./storageScope";
+import { buildScopedKey, getStorageScope, STORAGE_DOMAINS } from "./storageScope";
 
 function assertCurrentUserScope(userId: string): void {
   const scope = getStorageScope();
@@ -181,7 +181,7 @@ export async function adaptSpeechProgress(
 
   const deviceId = getOrInitializeDeviceId();
   const mutationId = generateUuid();
-  const localKey = `novel-reader:user:${userId}:device-speech-progress:v1`;
+  const localKey = buildScopedKey({ kind: "user", userId }, STORAGE_DOMAINS.speech);
   const currentRaw = localStorage.getItem(localKey);
   const metadata = getDomainMetadata(userId, "speech-progress", bookId);
   const baseServerRevision = metadata ? metadata.serverRevision : null;

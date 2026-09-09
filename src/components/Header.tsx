@@ -32,6 +32,9 @@ export function Header() {
       <nav>
         <NavLink to="/">Thư viện</NavLink>
         <a href="/#updated">Mới cập nhật</a>
+        {import.meta.env.VITE_PUBLISHER_ENABLED !== "false" && (
+          <NavLink to="/dang-truyen">Đăng truyện</NavLink>
+        )}
       </nav>
       <div className="header-actions">
         <button

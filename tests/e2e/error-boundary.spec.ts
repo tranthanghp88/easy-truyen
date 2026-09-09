@@ -29,32 +29,38 @@ test.describe("Error Boundary & Future Schema Banner E2E", () => {
     await page.goto("/");
 
     const managedKeys = [
+      "novel-reader:anonymous:reading-progress:v2",
+      "novel-reader:anonymous:audio-progress:v1",
+      "novel-reader:anonymous:reader-settings:v1",
+      "novel-reader:anonymous:player-settings:v1",
+      "novel-reader:anonymous:bookmarks:v1",
+      "novel-reader:anonymous:reading-history:v1",
+      "novel-reader:anonymous:chapter-states:v1",
+      "novel-reader:anonymous:theme:v1",
+      "novel-reader:anonymous:schema-versions:v1",
       "novel-reader:reading-progress:v2",
-      "novel-reader:audio-progress:v1",
-      "novel-reader:reader-settings:v1",
-      "novel-reader:player-settings:v1",
-      "novel-reader:bookmarks:v1",
-      "novel-reader:reading-history:v1",
-      "novel-reader:chapter-states:v1",
-      "novel-reader:theme:v1",
       "novel-reader:schema-versions:v1"
     ];
 
     // 2. Inject future schema registry version in localStorage
     await page.evaluate(() => {
-      localStorage.setItem("novel-reader:schema-versions:v1", JSON.stringify({
+      const payloadVersions = JSON.stringify({
         progress: 3, // Current app supports up to 2
         theme: 1,
         settings: 1
-      }));
-      localStorage.setItem("novel-reader:reading-progress:v2", JSON.stringify({
+      });
+      const payloadProgress = JSON.stringify({
         rain: {
           bookId: "rain",
           chapterNumber: 2,
           progressPercent: 30,
           updatedAt: "2026-08-20T10:00:00Z"
         }
-      }));
+      });
+      localStorage.setItem("novel-reader:schema-versions:v1", payloadVersions);
+      localStorage.setItem("novel-reader:anonymous:schema-versions:v1", payloadVersions);
+      localStorage.setItem("novel-reader:reading-progress:v2", payloadProgress);
+      localStorage.setItem("novel-reader:anonymous:reading-progress:v2", payloadProgress);
     });
 
     // Capture byte-for-byte snapshot of all keys (including null for absent keys) before actions

@@ -14,6 +14,9 @@ import { PersistenceScopeProvider } from "./context/PersistenceScopeProvider";
 import { SyncProvider } from "./context/SyncProvider";
 import { PublishStoryPage } from "./pages/PublishStoryPage";
 
+import { AnonymousDataMigrationProvider } from "./context/AnonymousDataMigrationProvider";
+import { LocalDataMigrationDialog } from "./components/LocalDataMigrationDialog";
+
 function CrashTrigger(): React.JSX.Element {
   throw new Error("Triggered E2E Mock Crash");
 }
@@ -22,10 +25,12 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AuthProvider>
-        <PersistenceScopeProvider>
-          <SyncProvider>
-            <SpeechReaderProvider>
-            <Routes>
+        <AnonymousDataMigrationProvider>
+          <PersistenceScopeProvider>
+            <SyncProvider>
+              <SpeechReaderProvider>
+                <LocalDataMigrationDialog />
+                <Routes>
             <Route path="/" element={<LibraryPage />} />
             <Route path="/library" element={<Navigate to="/" replace />} />
             <Route path="/truyen/:bookSlug" element={<BookDetailPage />} />
@@ -53,9 +58,10 @@ export default function App() {
             )}
             <Route path="*" element={<main className="loading-page"><h1>Không tìm thấy trang</h1><a href="/">Về thư viện</a></main>} />
           </Routes>
-          </SpeechReaderProvider>
-          </SyncProvider>
-        </PersistenceScopeProvider>
+              </SpeechReaderProvider>
+            </SyncProvider>
+          </PersistenceScopeProvider>
+        </AnonymousDataMigrationProvider>
       </AuthProvider>
     </ErrorBoundary>
   );

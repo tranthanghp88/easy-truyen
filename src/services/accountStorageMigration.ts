@@ -4,6 +4,8 @@ import {
   USER_DATA_DOMAINS,
   type StorageDomain,
 } from "./storageScope";
+import { readProvenance, writeProvenance } from "./anonymousDataMigration";
+import { generateUuid } from "./syncDevice";
 
 const MIGRATION_STATE_KEY = "novel-reader:scope-migration:v1";
 const BACKUP_PREFIX = "novel-reader:scope-backup:";
@@ -132,6 +134,13 @@ export function migrateLegacyStorageToAnonymous(): ScopeMigrationResult {
       if (raw !== null) localStorage.setItem(target, raw);
       if (localStorage.getItem(target) !== raw) throw new Error(`Verification failed for ${target}`);
     }
+    const currentProv = readProvenance();
+    const datasetId = currentProv?.datasetId || `ds-${generateUuid()}`;
+    writeProvenance({
+      version: 1,
+      datasetId,
+      legacyMigratedAt: new Date().toISOString(),
+    });
     localStorage.setItem(MIGRATION_STATE_KEY, JSON.stringify({ ...journal, status: "completed" }));
     return { status: "completed", backupKey };
   } catch (error) {

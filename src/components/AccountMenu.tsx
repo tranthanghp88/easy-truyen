@@ -76,6 +76,19 @@ export const AccountMenu: React.FC = () => {
 
           <button
             type="button"
+            className="account-dropdown-action"
+            onClick={() => {
+              setIsOpen(false);
+              const event = new CustomEvent("novel-open-migration");
+              window.dispatchEvent(event);
+            }}
+            role="menuitem"
+          >
+            Quản lý dữ liệu thiết bị
+          </button>
+
+          <button
+            type="button"
             className="account-dropdown-action account-dropdown-signout"
             onClick={handleSignOut}
             role="menuitem"

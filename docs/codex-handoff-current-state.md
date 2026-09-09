@@ -1,3 +1,5 @@
+> **Cập nhật 2026-09-09 — checkpoint, chưa nghiệm thu toàn bộ 6B.6.** Baseline trước lượt này là `8db4aaf`. AG báo 146/146 unit, 46/46 E2E, lint/build/diff PASS trước các sửa lỗi thực tế sau đó; Codex không chạy lại test. Đã sửa dialog ds-empty/loading/đường vào Đăng truyện. Thư viện local đã khôi phục index của Siêu cấp thần tướng và Chinh Phụ Ngâm; dữ liệu `.local-storage` và bản sao index nằm ngoài Git. Migration còn thiếu snapshot cloud thật, durable per-intent ACK, auto-resume và các đường recovery/ownership cần nghiệm thu. Các câu HOÀN THÀNH lịch sử bên dưới không áp dụng cho toàn bộ 6B.6 hiện tại. Xem các handoff 6B.6 mới nhất.
+
 # Novel Reader — Codex Handoff / Current Project Context
 
 > Tài liệu này dùng để bàn giao bối cảnh cho một Codex task mới. Không coi các nội dung mô tả trạng thái là thay thế cho việc kiểm tra `git status`, `git log`, source code và test thực tế.
@@ -56,7 +58,7 @@ Website hiện chưa được coi là production hoàn chỉnh.
 - 6B.3: Local storage tách theo tài khoản.
 - 6B.4: Client-side sync infrastructure.
 - 6B.5: Domain sync và conflict — phase tiếp theo cần review/triển khai.
-- 6B.6: First-login anonymous-data migration UX.
+- 6B.6: Đã có onboarding/ownership/merge/backup UI và bản vá bảo toàn dữ liệu; CHƯA HOÀN TẤT pipeline và nghiệm thu thực tế.
 - 6B.7: Security và regression verification cuối Phase 6B.
 
 ---

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useAuth } from "../auth/useAuth";
 import { migrateLegacyStorageToAnonymous } from "../services/accountStorageMigration";
 import { initPersistence, getPersistenceMode, progressStorage, setPersistenceMode } from "../services/storage";
-import { setStorageScope, type StorageScope } from "../services/storageScope";
+import { getActiveLocalDatasetId, setStorageScope, type StorageScope } from "../services/storageScope";
 import { applyTheme } from "../themes/registry";
 
 type ScopeState =
@@ -10,20 +10,50 @@ type ScopeState =
   | { status: "ready"; identity: string; warning?: string }
   | { status: "error"; message: string };
 
+import { getMigrationEligibility } from "../services/anonymousDataMigration";
+
 export function PersistenceScopeProvider({ children }: { children: ReactNode }) {
   const { status, user } = useAuth();
   const [scopeState, setScopeState] = useState<ScopeState>({ status: "loading" });
+  const [scopeVersion, setScopeVersion] = useState(0);
+
+  useEffect(() => {
+    const handleScopeEvent = () => setScopeVersion((v) => v + 1);
+    window.addEventListener("storage-scope-changed", handleScopeEvent);
+    return () => {
+      window.removeEventListener("storage-scope-changed", handleScopeEvent);
+    };
+  }, []);
 
   const target = useMemo<StorageScope | null>(() => {
+    void scopeVersion;
     if (status === "initializing") return null;
-    if (status === "authenticated" && user) return { kind: "user", userId: user.id };
+    if (status === "authenticated" && user) {
+      const activeLocalId = getActiveLocalDatasetId(user.id);
+      if (activeLocalId) {
+        return { kind: "local", userId: user.id, datasetId: activeLocalId };
+      }
+      const el = getMigrationEligibility(user.id);
+      if (el.deferredDatasetId) {
+        return { kind: "local", userId: user.id, datasetId: el.deferredDatasetId };
+      }
+      return { kind: "user", userId: user.id };
+    }
     return { kind: "anonymous" };
-  }, [status, user]);
+  }, [status, user, scopeVersion]);
 
-  const targetIdentity = target?.kind === "user" ? `user:${target.userId}` : target?.kind || "loading";
+  const targetIdentity =
+    target?.kind === "user"
+      ? `user:${target.userId}`
+      : target?.kind === "local"
+      ? `local:${target.userId}:${target.datasetId}`
+      : target?.kind || "loading";
 
   useEffect(() => {
     if (!target) return;
+    if (scopeState.status === "ready" && scopeState.identity === targetIdentity) {
+      return;
+    }
 
     let active = true;
     try {
@@ -33,18 +63,19 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
       initPersistence();
       if (getPersistenceMode() === "recovery") throw new Error("Dữ liệu đang được khóa để phục hồi an toàn.");
       applyTheme(progressStorage.getThemeId());
-      window.dispatchEvent(new Event("novel-storage-scope"));
       window.dispatchEvent(new Event("novel-progress"));
       window.dispatchEvent(new Event("novel-history"));
       window.dispatchEvent(new Event("novel-bookmarks-update"));
       window.dispatchEvent(new Event("novel-theme"));
       queueMicrotask(() => {
-        if (active) setScopeState({
+        if (!active) return;
+        setScopeState({
           status: "ready",
           identity: targetIdentity,
-          warning: migration.status === "target-conflict"
-            ? "Phát hiện đồng thời dữ liệu cũ và dữ liệu khách. Cả hai bản đang được giữ nguyên để bạn lựa chọn ở bước nhập dữ liệu sau."
-            : undefined,
+          warning:
+            migration.status === "target-conflict"
+              ? "Phát hiện đồng thời dữ liệu cũ và dữ liệu khách. Cả hai bản đang được giữ nguyên để bạn lựa chọn ở bước nhập dữ liệu sau."
+              : undefined,
         });
       });
     } catch {
@@ -53,7 +84,7 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
       });
     }
     return () => { active = false; };
-  }, [target, targetIdentity]);
+  }, [target, targetIdentity, scopeState]);
 
   if (scopeState.status === "loading" || scopeState.status === "ready" && scopeState.identity !== targetIdentity) {
     return <main className="loading-page"><p>Đang tải dữ liệu tài khoản…</p></main>;

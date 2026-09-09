@@ -12,6 +12,16 @@ test("a local write committed while pull is in flight is not overwritten", async
     if (message.type() === "error") criticalConsoleErrors.push(message.text());
   });
   await context.addInitScript((jwt) => {
+    try {
+      localStorage.clear();
+      sessionStorage.clear();
+      localStorage.setItem(
+        "novel-reader:user:user-client-concurrency:reading-progress:v2",
+        JSON.stringify({})
+      );
+    } catch {
+      /* ignore */
+    }
     (window as Window & Record<string, unknown>).__MOCK_SUPABASE_URL__ =
       "https://mock.supabase.co";
     (window as Window & Record<string, unknown>).__MOCK_SUPABASE_KEY__ = jwt;
@@ -178,17 +188,20 @@ test("a local write committed while pull is in flight is not overwritten", async
         createdAt: now,
         updatedAt: now,
       };
-      await (
-        window as Window & {
-          __commitLocalAndEnqueue: (
-            userId: string,
-            tabId: string,
-            localKey: string,
-            value: string,
-            mutation: unknown
-          ) => Promise<void>;
-        }
-      ).__commitLocalAndEnqueue(
+      const target = window as Window & {
+        __syncOutbox?: { initialize: (userId: string) => Promise<void> };
+        __commitLocalAndEnqueue: (
+          userId: string,
+          tabId: string,
+          localKey: string,
+          value: string,
+          mutation: unknown
+        ) => Promise<void>;
+      };
+      if (target.__syncOutbox) {
+        await target.__syncOutbox.initialize("user-client-concurrency");
+      }
+      await target.__commitLocalAndEnqueue(
         "user-client-concurrency",
         "tab-local-writer",
         key,

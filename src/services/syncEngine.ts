@@ -8,6 +8,7 @@ import { generateUuid } from "./syncDevice";
 import { saveConflict, rehydrateBlockedEntities } from "./syncConflictStore";
 import { SyncTransportError } from "./supabaseSyncTransport";
 import { SyncPullCoordinator } from "./syncPullCoordinator";
+import { getMigrationEligibility } from "./anonymousDataMigration";
 
 interface SyncEngineDependencies {
   userId: string;
@@ -75,6 +76,18 @@ export class SyncEngine {
       return;
     }
     if (!this.transport) {
+      this.updateStatus("disabled");
+      return;
+    }
+
+    const eligibility = getMigrationEligibility(this.userId);
+    if (
+      eligibility.eligible &&
+      (!eligibility.pendingManifest ||
+        (eligibility.pendingManifest.status !== "completed" &&
+          eligibility.pendingManifest.status !== "deferred" &&
+          eligibility.pendingManifest.status !== "pending-sync"))
+    ) {
       this.updateStatus("disabled");
       return;
     }

@@ -4,7 +4,7 @@ import { SyncChannel } from "../services/syncChannel";
 import { SyncEngine } from "../services/syncEngine";
 import { SyncLeaseManager } from "../services/syncLease";
 import { syncOutbox } from "../services/syncOutbox";
-import { getStorageScope } from "../services/storageScope";
+import { getStorageScope, getScopeIdentity } from "../services/storageScope";
 import { recoverInterruptedTransactions } from "../services/syncTransaction";
 import type { SyncDomain, SyncQueueSummary, SyncStatus, SyncTransport } from "../services/syncTypes";
 import { resolvePendingUnresolved } from "../services/syncUnresolved";
@@ -61,8 +61,21 @@ export function SyncProvider({ children, testTransport }: SyncProviderProps) {
   const currentUserIdRef = useRef<string | null>(null);
   const autoOpenedRef = useRef(false);
 
+  const [scopeVersion, setScopeVersion] = useState(0);
+
   useEffect(() => {
-    const scope = getStorageScope();
+    const onScopeChanged = () => setScopeVersion((v) => v + 1);
+    window.addEventListener("novel-storage-scope", onScopeChanged);
+    return () => {
+      window.removeEventListener("novel-storage-scope", onScopeChanged);
+    };
+  }, []);
+
+  const scope = getStorageScope();
+  const scopeIdentity = getScopeIdentity(scope);
+
+  useEffect(() => {
+    void scopeVersion;
     const userId =
       authStatus === "authenticated" && user?.id && scope.kind === "user" && scope.userId === user.id
         ? user.id
@@ -131,7 +144,7 @@ export function SyncProvider({ children, testTransport }: SyncProviderProps) {
 
       const transport =
         testTransport ??
-        (import.meta.env.DEV && window.__E2E_MODE__ === true
+        (window.__E2E_MODE__ === true
           ? window.__E2E_SYNC_TRANSPORT__
           : isSupabaseConfigured
           ? new SupabaseSyncTransport()
@@ -202,7 +215,8 @@ export function SyncProvider({ children, testTransport }: SyncProviderProps) {
       active = false;
       cleanup?.();
     };
-  }, [authStatus, user?.id, testTransport]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authStatus, user?.id, testTransport, scopeIdentity]);
 
   const triggerOnline = useCallback(() => engineRef.current?.triggerOnline(), []);
   const openConflictCenter = useCallback(() => setIsConflictCenterOpen(true), []);

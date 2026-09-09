@@ -8,6 +8,7 @@ declare global {
     __E2E_SYNC_TRANSPORT__?: SyncTransport;
     __commitLocalAndEnqueue?: typeof import("./services/syncTransaction").commitLocalAndEnqueue;
     __recoverInterruptedTransactions?: typeof import("./services/syncTransaction").recoverInterruptedTransactions;
+    __syncOutbox?: typeof import("./services/syncOutbox").syncOutbox;
     __MOCK_SUPABASE_URL__?: string;
     __MOCK_SUPABASE_KEY__?: string;
     __MOCK_SUPABASE_DISABLED__?: boolean;

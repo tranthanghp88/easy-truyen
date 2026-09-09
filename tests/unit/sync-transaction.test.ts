@@ -223,3 +223,216 @@ test("Transaction - recoverInterruptedTransactions prepared, local-written, outb
   assert.strictEqual(localStorage.getItem(localKey), "original-val");
   assert.strictEqual(localStorage.getItem(journalKey), null);
 });
+
+test("Transaction - commitMigrationBatch rollback discipline and allowlist check", async () => {
+  localStorage.clear();
+  setPersistenceMode("read-write");
+  setStorageScope({ kind: "user", userId: "user_123" });
+  await syncOutbox.initialize("user_123");
+
+  const existingMut: any = {
+    formatVersion: 1,
+    mutationId: "550e8400-e29b-41d4-a716-446655440001",
+    userId: "user_123",
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    domain: "reading-progress",
+    entityKey: "book-existing",
+    operation: "upsert",
+    payload: { chapterNumber: 1 },
+    baseServerRevision: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    status: "pending",
+    retryCount: 0,
+    nextRetryAt: null,
+  };
+  localStorage.setItem("novel-reader:user:user_123:sync-outbox:v1:mutation:550e8400-e29b-41d4-a716-446655440001", JSON.stringify(existingMut));
+
+  const newMut: any = {
+    formatVersion: 1,
+    mutationId: "550e8400-e29b-41d4-a716-446655440002",
+    userId: "user_123",
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    domain: "reading-progress",
+    entityKey: "book-new",
+    operation: "upsert",
+    payload: { chapterNumber: 2 },
+    baseServerRevision: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    status: "pending",
+    retryCount: 0,
+    nextRetryAt: null,
+  };
+
+  const archiveRecord = {
+    key: "novel-reader:local:user_123:dataset_1:reading-progress:v2",
+    value: JSON.stringify({ archived: true }),
+  };
+
+  // 1. Successful commit
+  const { commitMigrationBatch } = await import("../../src/services/syncTransaction");
+  await commitMigrationBatch("user_123", "tab-1", [existingMut, newMut], [archiveRecord]);
+
+  assert.ok(localStorage.getItem("novel-reader:user:user_123:sync-outbox:v1:mutation:550e8400-e29b-41d4-a716-446655440001"));
+  assert.ok(localStorage.getItem("novel-reader:user:user_123:sync-outbox:v1:mutation:550e8400-e29b-41d4-a716-446655440002"));
+  assert.strictEqual(localStorage.getItem(archiveRecord.key), archiveRecord.value);
+
+  // 2. Reject key targeting another user namespace
+  const maliciousRecord = {
+    key: "novel-reader:user:other_user:reading-progress:v2",
+    value: "hacked",
+  };
+  await assert.rejects(
+    commitMigrationBatch("user_123", "tab-1", [newMut], [maliciousRecord]),
+    /not within allowed user or local domain namespace/
+  );
+});
+
+test("Transaction - Section A: crash after prepared preserves pre-existing mutation and rolls back new mutation", async () => {
+  localStorage.clear();
+  setPersistenceMode("read-write");
+  setStorageScope({ kind: "user", userId: "user_123" });
+  await syncOutbox.initialize("user_123");
+
+  const mutPre: any = {
+    formatVersion: 1,
+    mutationId: "550e8400-e29b-41d4-a716-446655440001",
+    userId: "user_123",
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    domain: "reading-progress",
+    entityKey: "book-pre",
+    operation: "upsert",
+    payload: { chapterNumber: 1 },
+    baseServerRevision: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    status: "pending",
+    retryCount: 0,
+    nextRetryAt: null,
+  };
+  localStorage.setItem("novel-reader:user:user_123:sync-outbox:v1:mutation:550e8400-e29b-41d4-a716-446655440001", JSON.stringify(mutPre));
+
+  const mutNew: any = {
+    formatVersion: 1,
+    mutationId: "550e8400-e29b-41d4-a716-446655440002",
+    userId: "user_123",
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    domain: "reading-progress",
+    entityKey: "book-new",
+    operation: "upsert",
+    payload: { chapterNumber: 2 },
+    baseServerRevision: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    status: "pending",
+    retryCount: 0,
+    nextRetryAt: null,
+  };
+
+  const batchId = "mb-crash-test";
+  const journalKey = `novel-reader:user:user_123:migration-batch:${batchId}`;
+
+  // Inject crash state: prepared journal written with explicit classification
+  const preparedJournal: any = {
+    formatVersion: 1,
+    batchId,
+    userId: "user_123",
+    mutationIds: [mutPre.mutationId, mutNew.mutationId],
+    mutations: [mutPre, mutNew],
+    newlyEnqueuedMutationIds: [mutNew.mutationId],
+    preExistingMutationIds: [mutPre.mutationId],
+    stage: "prepared",
+    archiveKeys: ["novel-reader:local:user_123:ds-1:reading-progress:v2"],
+    archiveSnapshots: [
+      { key: "novel-reader:local:user_123:ds-1:reading-progress:v2", value: '{"archived":true}', prevValue: null }
+    ],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  localStorage.setItem(journalKey, JSON.stringify(preparedJournal));
+
+  // Also simulate mutNew partially written before crash
+  localStorage.setItem("novel-reader:user:user_123:sync-outbox:v1:mutation:550e8400-e29b-41d4-a716-446655440002", JSON.stringify(mutNew));
+
+  const { recoverInterruptedMigrationBatches } = await import("../../src/services/syncTransaction");
+  await recoverInterruptedMigrationBatches("user_123", "tab-1");
+
+  // Pre-existing mutation MUST remain intact in outbox
+  assert.ok(localStorage.getItem("novel-reader:user:user_123:sync-outbox:v1:mutation:550e8400-e29b-41d4-a716-446655440001"));
+  // New mutation MUST be returned (rolled back)
+  assert.strictEqual(localStorage.getItem("novel-reader:user:user_123:sync-outbox:v1:mutation:550e8400-e29b-41d4-a716-446655440002"), null);
+  // Journal key MUST be cleaned up
+  assert.strictEqual(localStorage.getItem(journalKey), null);
+});
+
+test("Transaction - Section A: legacy/malformed journal missing ownership proof triggers safety recovery", async () => {
+  localStorage.clear();
+  setPersistenceMode("read-write");
+  setStorageScope({ kind: "user", userId: "user_123" });
+
+  const batchId = "mb-malformed-test";
+  const journalKey = `novel-reader:user:user_123:migration-batch:${batchId}`;
+
+  // Malformed prepared journal missing newlyEnqueuedMutationIds
+  const malformedJournal: any = {
+    formatVersion: 1,
+    batchId,
+    userId: "user_123",
+    mutationIds: ["550e8400-e29b-41d4-a716-446655440001"],
+    stage: "prepared", // missing newlyEnqueuedMutationIds & preExistingMutationIds
+    archiveKeys: [],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  localStorage.setItem(journalKey, JSON.stringify(malformedJournal));
+
+  const { recoverInterruptedMigrationBatches } = await import("../../src/services/syncTransaction");
+  await assert.rejects(
+    recoverInterruptedMigrationBatches("user_123", "tab-1"),
+    /Safety recovery required/i
+  );
+
+  assert.strictEqual(getPersistenceMode(), "recovery");
+});
+
+test("Transaction - Section A: validateArchiveKeyAllowlist enforces UID, dataset ID and canonical domain", async () => {
+  const { validateArchiveKeyAllowlist } = await import("../../src/services/syncTransaction");
+
+  // Valid user key
+  assert.doesNotThrow(() => validateArchiveKeyAllowlist("user_123", "novel-reader:user:user_123:reading-progress:v2"));
+
+  // Valid local key with dataset ID and canonical domain
+  assert.doesNotThrow(() => validateArchiveKeyAllowlist("user_123", "novel-reader:local:user_123:ds-456:reading-progress:v2"));
+
+  // Invalid local key with invalid domain
+  assert.throws(
+    () => validateArchiveKeyAllowlist("user_123", "novel-reader:local:user_123:ds-456:unknown-domain"),
+    /allowed user or local domain namespace/
+  );
+
+  // Invalid local key prefix targeting another user
+  assert.throws(
+    () => validateArchiveKeyAllowlist("user_123", "novel-reader:local:other_user:ds-456:reading-progress:v2"),
+    /allowed user or local domain namespace/
+  );
+});
+
+
+test("migration recovery rejects forged ownership before deleting outbox data", async () => {
+  const { recoverInterruptedMigrationBatches } = await import("../../src/services/syncTransaction");
+  localStorage.clear();
+  setPersistenceMode("read-write");
+  const userId = "user_123";
+  const victimKey = `novel-reader:user:${userId}:sync-outbox:v1:mutation:550e8400-e29b-41d4-a716-446655440001`;
+  localStorage.setItem(victimKey, "preserve-original");
+  const key = `novel-reader:user:${userId}:migration-batch:forged`;
+  const raw = JSON.stringify({ formatVersion: 1, userId, batchId: "forged", stage: "prepared",
+    mutationIds: [], mutations: [], newlyEnqueuedMutationIds: ["550e8400-e29b-41d4-a716-446655440001"],
+    preExistingMutationIds: [], archiveKeys: [], archiveSnapshots: [] });
+  localStorage.setItem(key, raw);
+  await assert.rejects(recoverInterruptedMigrationBatches(userId, "tab-1"));
+  assert.equal(localStorage.getItem(victimKey), "preserve-original");
+  assert.equal(localStorage.getItem(key), raw);
+  assert.equal(getPersistenceMode(), "recovery");
+});

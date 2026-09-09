@@ -33,6 +33,18 @@ test.describe('Sync Infrastructure E2E - Client Outbox & Engine', () => {
     await context.addInitScript((jwt) => {
       (window as any).__MOCK_SUPABASE_URL__ = 'https://mock.supabase.co';
       (window as any).__MOCK_SUPABASE_KEY__ = jwt;
+      try {
+        localStorage.setItem(
+          "novel-reader:user:user-123:reading-progress:v2",
+          JSON.stringify({})
+        );
+        localStorage.setItem(
+          "novel-reader:user:user-456:reading-progress:v2",
+          JSON.stringify({})
+        );
+      } catch {
+        /* ignore */
+      }
     }, mockJwtKey);
 
     // Mock initial user/session fetch based on Authorization header

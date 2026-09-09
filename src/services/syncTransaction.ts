@@ -1,4 +1,4 @@
-import { buildTransactionKey, buildMutationKey, buildScopedKey, STORAGE_DOMAINS } from "./storageScope";
+import { buildTransactionKey, buildMutationKey, buildScopedKey, isValidUserId, isValidDatasetId, STORAGE_DOMAINS, USER_DATA_DOMAINS, type StorageDomain } from "./storageScope";
 import { acquireWriteLock } from "./syncWriteLock";
 import { enqueueInternal } from "./syncOutbox";
 import { setPersistenceMode } from "./storage";
@@ -51,7 +51,7 @@ export function validateLocalKeyNamespace(userId: string, key: string): void {
   if (!allowed.has(key)) throw new Error("Key is not an approved user data domain");
 }
 
-function writeAndVerifyJournal(journalKey: string, journal: LocalSyncTransactionJournal): void {
+function writeAndVerifyJournal<T>(journalKey: string, journal: T): void {
   const serialized = JSON.stringify(journal);
   localStorage.setItem(journalKey, serialized);
   if (localStorage.getItem(journalKey) !== serialized) {
@@ -149,6 +149,10 @@ export async function commitLocalAndEnqueue(
       if (beforeRaw === null) localStorage.removeItem(localKey);
       else localStorage.setItem(localKey, beforeRaw);
       localStorage.removeItem(journalKey);
+      if (localStorage.getItem(journalKey) !== null) {
+        setPersistenceMode("recovery");
+        throw new Error("Rollback journal cleanup verification failed");
+      }
       throw err;
     }
 
@@ -213,6 +217,7 @@ export async function commitLocalAndEnqueue(
 }
 
 export async function recoverInterruptedTransactions(userId: string, tabId: string): Promise<void> {
+  await recoverInterruptedMigrationBatches(userId, tabId);
   return acquireWriteLock(userId, tabId, async () => {
     const prefix = `novel-reader:user:${userId}:sync-transaction:v1:`;
     const journalKeys: string[] = [];
@@ -281,6 +286,331 @@ export async function recoverInterruptedTransactions(userId: string, tabId: stri
         // Force recovery mode on any parsing/execution failure
         setPersistenceMode("recovery");
         throw error;
+      }
+    }
+  });
+}
+
+export interface MigrationBatchJournal {
+  formatVersion: 1;
+  batchId: string;
+  userId: string;
+  operationId?: string;
+  mutationIds: string[];
+  newlyEnqueuedMutationIds?: string[];
+  preExistingMutationIds?: string[];
+  mutations?: SyncMutation[];
+  archiveKeys: string[];
+  archiveSnapshots?: { key: string; prevValue: string | null; value: string }[];
+  stage: "prepared" | "enqueued" | "completed";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function buildMigrationBatchKey(userId: string, batchId: string): string {
+  if (!isValidUserId(userId)) throw new Error("Invalid storage user id");
+  return `novel-reader:user:${userId}:migration-batch:${batchId}`;
+}
+
+export function validateArchiveKeyAllowlist(userId: string, key: string): void {
+  if (!isValidUserId(userId)) throw new Error("Invalid storage user id");
+  const validUserKey = USER_DATA_DOMAINS.some((domain) => buildScopedKey({ kind: "user", userId }, domain) === key);
+
+  let validLocalKey = false;
+  const localPrefix = `novel-reader:local:${userId}:`;
+  if (key.startsWith(localPrefix)) {
+    const remainder = key.slice(localPrefix.length);
+    const firstColon = remainder.indexOf(":");
+    if (firstColon > 0) {
+      const datasetId = remainder.slice(0, firstColon);
+      const domain = remainder.slice(firstColon + 1) as StorageDomain;
+      if (isValidDatasetId(datasetId) && (USER_DATA_DOMAINS as readonly string[]).includes(domain)) {
+        validLocalKey = true;
+      }
+    }
+  }
+
+  if (!validUserKey && !validLocalKey) {
+    throw new Error(`Archive key ${key} is not within allowed user or local domain namespace`);
+  }
+}
+
+export async function commitMigrationBatch(
+  userId: string,
+  tabId: string,
+  mutationsToEnqueue: SyncMutation[],
+  archiveRecords: { key: string; value: string }[],
+  operationId?: string,
+  assertBoundary: () => void = () => {}
+): Promise<void> {
+  return acquireWriteLock(userId, tabId, async () => {
+    assertBoundary();
+    const batchId = mutationsToEnqueue[0]?.mutationId || `mb-${Date.now()}`;
+    const journalKey = buildMigrationBatchKey(userId, batchId);
+    if (localStorage.getItem(journalKey) !== null) throw new Error("Unrecovered migration batch journal preserved");
+    const mutationIds = mutationsToEnqueue.map((m) => m.mutationId);
+    if (new Set(mutationIds).size !== mutationIds.length ||
+        mutationsToEnqueue.some((m) => !validateMutation(m, userId).isValid) ||
+        new Set(archiveRecords.map((r) => r.key)).size !== archiveRecords.length) {
+      throw new Error("Invalid or duplicate migration batch input");
+    }
+
+    for (const rec of archiveRecords) {
+      validateArchiveKeyAllowlist(userId, rec.key);
+    }
+
+    const archiveSnapshots = archiveRecords.map((rec) => ({
+      key: rec.key,
+      value: rec.value,
+      prevValue: localStorage.getItem(rec.key),
+    }));
+
+    // 1. Prior to any write under lock, classify mutations into newlyEnqueued vs preExisting
+    const newlyEnqueuedMutationIds: string[] = [];
+    const preExistingMutationIds: string[] = [];
+
+    for (const mut of mutationsToEnqueue) {
+      const existingKey = buildMutationKey(userId, mut.mutationId);
+      const existingRaw = localStorage.getItem(existingKey);
+      if (existingRaw) {
+        let existingMut: SyncMutation | null = null;
+        try {
+          existingMut = JSON.parse(existingRaw);
+        } catch {
+          throw new Error(`Corrupt existing mutation in outbox: ${mut.mutationId}`);
+        }
+        if (
+          existingMut &&
+          existingMut.userId === userId &&
+          existingMut.mutationId === mut.mutationId &&
+          existingMut.domain === mut.domain &&
+          existingMut.entityKey === mut.entityKey &&
+          existingMut.operation === mut.operation &&
+          JSON.stringify(existingMut.payload) === JSON.stringify(mut.payload)
+        ) {
+          preExistingMutationIds.push(mut.mutationId);
+          continue;
+        }
+        throw new Error(`Mutation payload collision or mismatch for ${mut.mutationId}`);
+      }
+      newlyEnqueuedMutationIds.push(mut.mutationId);
+    }
+
+    // 2. Persist and verify prepared journal containing explicit classification
+    const journal: MigrationBatchJournal = {
+      formatVersion: 1,
+      batchId,
+      userId,
+      operationId,
+      mutationIds,
+      newlyEnqueuedMutationIds,
+      preExistingMutationIds,
+      mutations: mutationsToEnqueue,
+      archiveKeys: archiveRecords.map((r) => r.key),
+      archiveSnapshots,
+      stage: "prepared",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    writeAndVerifyJournal(journalKey, journal);
+
+    const writtenArchiveKeys: { key: string; prevValue: string | null }[] = [];
+    const writtenNewMutations: string[] = [];
+
+    try {
+      // 3. Enqueue newly enqueued outbox mutations
+      for (const mut of mutationsToEnqueue) {
+        if (newlyEnqueuedMutationIds.includes(mut.mutationId)) {
+          assertBoundary();
+          // A write can succeed before its read-back throws. Roll back attempted writes too.
+          writtenNewMutations.push(mut.mutationId);
+          await enqueueInternal(userId, mut, { deferNotification: true });
+        }
+      }
+
+      journal.stage = "enqueued";
+      journal.updatedAt = new Date().toISOString();
+      writeAndVerifyJournal(journalKey, journal);
+
+      // 4. Write archive records with read-back verification
+      assertBoundary();
+      for (const rec of archiveSnapshots) {
+        writtenArchiveKeys.push({ key: rec.key, prevValue: rec.prevValue });
+        localStorage.setItem(rec.key, rec.value);
+        if (localStorage.getItem(rec.key) !== rec.value) {
+          throw new Error(`Archive record write verification failed for ${rec.key}`);
+        }
+      }
+
+      journal.stage = "completed";
+      journal.updatedAt = new Date().toISOString();
+      writeAndVerifyJournal(journalKey, journal);
+
+      localStorage.removeItem(journalKey);
+      if (localStorage.getItem(journalKey) !== null) {
+        throw new Error("Failed to remove completed migration batch journal key");
+      }
+    } catch (err) {
+      // Verified Rollback discipline: rollback archive records & newly enqueued mutations, verifying each restoration
+      try {
+        for (const item of writtenArchiveKeys) {
+          restoreAndVerify(item.key, item.prevValue);
+        }
+        for (const mutId of writtenNewMutations) {
+          const mutKey = buildMutationKey(userId, mutId);
+          localStorage.removeItem(mutKey);
+          if (localStorage.getItem(mutKey) !== null) {
+            throw new Error(`Rollback failed: could not remove new mutation ${mutId}`);
+          }
+        }
+      } catch (rollbackErr) {
+        setPersistenceMode("recovery");
+        throw new Error(`Rollback verification failed: ${String(rollbackErr)}`);
+      }
+
+      localStorage.removeItem(journalKey);
+      throw err;
+    }
+  });
+}
+
+export async function recoverInterruptedMigrationBatches(userId: string, tabId: string): Promise<void> {
+  return acquireWriteLock(userId, tabId, async () => {
+    const prefix = `novel-reader:user:${userId}:migration-batch:`;
+    const journalKeys: string[] = [];
+
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(prefix)) {
+        journalKeys.push(key);
+      }
+    }
+
+    for (const key of journalKeys) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+
+      try {
+        const journal = JSON.parse(raw) as MigrationBatchJournal;
+        if (
+          journal.formatVersion !== 1 ||
+          journal.userId !== userId ||
+          buildMigrationBatchKey(userId, journal.batchId) !== key
+        ) {
+          throw new Error("Invalid migration batch journal metadata");
+        }
+
+        // Validate every recovery instruction before deleting or restoring anything.
+        const ids = journal.mutationIds;
+        const fresh = journal.newlyEnqueuedMutationIds;
+        const prior = journal.preExistingMutationIds;
+        const mutations = journal.mutations;
+        const snapshots = journal.archiveSnapshots;
+        if (!["prepared", "enqueued", "completed"].includes(journal.stage) ||
+            !Array.isArray(ids) || !Array.isArray(fresh) || !Array.isArray(prior) ||
+            !Array.isArray(mutations) || !Array.isArray(snapshots) || !Array.isArray(journal.archiveKeys) ||
+            new Set(ids).size !== ids.length || new Set([...fresh, ...prior]).size !== ids.length ||
+            fresh.length + prior.length !== ids.length || [...fresh, ...prior].some((id) => !ids.includes(id)) ||
+            mutations.length !== ids.length || mutations.some((m, i) =>
+              !validateMutation(m, userId).isValid || m.mutationId !== ids[i]) ||
+            snapshots.length !== journal.archiveKeys.length ||
+            new Set(journal.archiveKeys).size !== journal.archiveKeys.length ||
+            snapshots.some((s, i) => !s || s.key !== journal.archiveKeys[i] ||
+              typeof s.value !== "string" || (s.prevValue !== null && typeof s.prevValue !== "string"))) {
+          throw new Error("Invalid migration journal ownership or payload ledger; safety recovery required");
+        }
+        for (const expected of mutations) {
+          const stored = localStorage.getItem(buildMutationKey(userId, expected.mutationId));
+          if (stored === null) {
+            if (journal.stage !== "prepared" || prior.includes(expected.mutationId)) {
+              throw new Error("Missing migration mutation during recovery");
+            }
+            continue;
+          }
+          const actual = readVerifiedMutation(userId, expected.mutationId);
+          if (!actual || actual.domain !== expected.domain || actual.entityKey !== expected.entityKey ||
+              actual.operation !== expected.operation || actual.deviceId !== expected.deviceId ||
+              actual.baseServerRevision !== expected.baseServerRevision ||
+              JSON.stringify(actual.payload) !== JSON.stringify(expected.payload)) {
+            throw new Error("Migration mutation payload changed; recovery preserved");
+          }
+        }
+        for (const snapshot of snapshots) {
+          validateArchiveKeyAllowlist(userId, snapshot.key);
+          const current = localStorage.getItem(snapshot.key);
+          if (current !== snapshot.prevValue && current !== snapshot.value) {
+            throw new Error("Archive changed since migration; recovery preserved");
+          }
+        }
+
+        if (journal.archiveKeys) {
+          for (const archKey of journal.archiveKeys) {
+            validateArchiveKeyAllowlist(userId, archKey);
+          }
+        }
+        if (journal.archiveSnapshots) {
+          for (const snap of journal.archiveSnapshots) {
+            validateArchiveKeyAllowlist(userId, snap.key);
+          }
+        }
+
+        if (journal.stage === "prepared") {
+          // Strict ownership proof check: journal MUST contain newlyEnqueuedMutationIds & preExistingMutationIds
+          if (!Array.isArray(journal.newlyEnqueuedMutationIds) || !Array.isArray(journal.preExistingMutationIds)) {
+            throw new Error("Legacy or malformed migration journal missing newlyEnqueuedMutationIds ownership proof; safety recovery required");
+          }
+
+          // Revert archive keys to pre-migration value with read-back verification
+          if (journal.archiveSnapshots) {
+            for (const snap of journal.archiveSnapshots) {
+              restoreAndVerify(snap.key, snap.prevValue);
+            }
+          }
+
+          // Remove ONLY newly enqueued mutations verified by journal ownership proof
+          for (const mutId of journal.newlyEnqueuedMutationIds) {
+            const mutKey = buildMutationKey(userId, mutId);
+            localStorage.removeItem(mutKey);
+            if (localStorage.getItem(mutKey) !== null) {
+              throw new Error(`Failed to remove newly enqueued mutation ${mutId} during recovery`);
+            }
+          }
+
+          // Verify pre-existing mutations STILL exist intact in outbox
+          for (const preId of journal.preExistingMutationIds) {
+            const verified = readVerifiedMutation(userId, preId);
+            if (!verified) {
+              throw new Error(`Pre-existing mutation ${preId} missing or corrupt during prepared recovery`);
+            }
+          }
+
+          localStorage.removeItem(key);
+          if (localStorage.getItem(key) !== null) {
+            throw new Error(`Failed to remove journal key ${key} after prepared recovery`);
+          }
+        } else if (journal.stage === "enqueued" || journal.stage === "completed") {
+          // Verify all batch mutations exist and match full schema/ownership
+          for (const mutId of journal.mutationIds) {
+            const verified = readVerifiedMutation(userId, mutId);
+            if (!verified) {
+              throw new Error(`Missing or corrupt mutation ${mutId} in outbox during recovery`);
+            }
+          }
+          // Complete archive writes if snapshots present
+          if (journal.archiveSnapshots) {
+            for (const snap of journal.archiveSnapshots) {
+              restoreAndVerify(snap.key, snap.value);
+            }
+          }
+          localStorage.removeItem(key);
+          if (localStorage.getItem(key) !== null) {
+            throw new Error(`Failed to remove journal key ${key} after recovery`);
+          }
+        }
+      } catch (err) {
+        setPersistenceMode("recovery");
+        throw err;
       }
     }
   });

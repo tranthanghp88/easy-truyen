@@ -1,5 +1,5 @@
 import { UnresolvedRecord } from "./syncDomainTypes";
-import { isValidUserId } from "./storageScope";
+import { buildScopedKey, getStorageScope, isValidUserId, STORAGE_DOMAINS } from "./storageScope";
 import { novelRepository } from "../data/repository";
 import { generateUuid, getOrInitializeDeviceId } from "./syncDevice";
 import { commitLocalAndEnqueue } from "./syncTransaction";
@@ -7,7 +7,6 @@ import { getDomainMetadata } from "./syncMetadata";
 import { validateDomainPayload } from "./syncDomainValidators";
 import { markSyncRecovery } from "./syncRecovery";
 import { acquireWriteLock } from "./syncWriteLock";
-import { getStorageScope } from "./storageScope";
 
 function isUnresolvedRecord(value: unknown): value is UnresolvedRecord {
   if (!value || typeof value !== "object") return false;
@@ -41,7 +40,12 @@ export function getUnresolvedRecords(userId: string): UnresolvedRecord[] {
 
 export function saveUnresolvedRecords(userId: string, records: UnresolvedRecord[]): void {
   const key = buildUnresolvedKey(userId);
-  localStorage.setItem(key, JSON.stringify(records));
+  const raw = JSON.stringify(records);
+  localStorage.setItem(key, raw);
+  if (localStorage.getItem(key) !== raw) {
+    markSyncRecovery("unresolved-write-verification-failed");
+    throw new Error("Unresolved queue write verification failed");
+  }
 }
 
 export async function addUnresolvedRecord(
@@ -51,10 +55,15 @@ export async function addUnresolvedRecord(
 ): Promise<void> {
   return acquireWriteLock(userId, tabId, () => {
     const records = getUnresolvedRecords(userId);
+    if (record.operationId && records.some((r) =>
+      r.operationId === record.operationId && r.domain === record.domain &&
+      r.bookId === record.bookId && r.chapterNumber === record.chapterNumber &&
+      r.operation === record.operation && JSON.stringify(r.payload) === JSON.stringify(record.payload))) return;
   // Deduplicate: if there is an unresolved record for the same book/chapter in the same domain, replace it
   const filtered = records.filter(
     (r) =>
       !(
+        r.operationId === record.operationId &&
         r.domain === record.domain &&
         r.bookId === record.bookId &&
         r.chapterNumber === record.chapterNumber &&
@@ -134,7 +143,7 @@ async function processResolvedRecord(
       entityKey = record.bookId;
       break;
     case "speech-progress":
-      localKey = `novel-reader:user:${userId}:device-speech-progress:v1`;
+      localKey = buildScopedKey({ kind: "user", userId }, STORAGE_DOMAINS.speech);
       entityKey = record.bookId;
       break;
     case "chapter-state":

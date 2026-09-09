@@ -11,6 +11,7 @@ export type LocalSyncMetadataRegistry = Record<string, SyncMetadata>; // key: sc
 
 export interface UnresolvedRecord {
   id: string; // unique UUID for the unresolved record
+  operationId?: string;
   domain: SyncDomain;
   bookId: string;
   chapterNumber: number;

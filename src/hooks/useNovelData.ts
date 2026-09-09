@@ -32,7 +32,7 @@ export function useBooks() {
 
 export function useBook(slug?: string) {
   const [book, setBook] = useState<Book | undefined>(undefined);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(Boolean(slug));
   const [error, setError] = useState<Error | null>(null);
 
   const [prevSlug, setPrevSlug] = useState(slug);
@@ -69,7 +69,7 @@ export function useBook(slug?: string) {
 
 export function useChapters(bookId?: string, options?: { offset: number; limit: number; query?: string }) {
   const [chapterPage, setChapterPage] = useState<ChapterPage | undefined>(undefined);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(Boolean(bookId));
   const [error, setError] = useState<Error | null>(null);
 
   const offset = options?.offset ?? 0;
@@ -115,7 +115,7 @@ export function useChapters(bookId?: string, options?: { offset: number; limit: 
 
 export function useChapter(bookId?: string, chapterNumber?: number) {
   const [chapter, setChapter] = useState<Chapter | undefined>(undefined);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(Boolean(bookId) && chapterNumber !== undefined && Number.isInteger(chapterNumber) && chapterNumber >= 1);
   const [error, setError] = useState<Error | null>(null);
 
   const isValidNumber = chapterNumber !== undefined && Number.isInteger(chapterNumber) && chapterNumber >= 1;
