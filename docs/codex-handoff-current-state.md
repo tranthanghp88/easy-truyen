@@ -1,3 +1,5 @@
+> **2026-09-10 — PHASE 6B.7 LOCAL COMPLETE / ONLINE CHECKS DEFERRED:** Baseline 6B.6 đã commit tại `37daf2f`. Luồng dữ liệu khách đủ điều kiện nay tự Merge sau đăng nhập; UI migration/backup kỹ thuật bị ẩn khỏi production; admin mobile có đường vào Đăng truyện. Local acceptance đạt 171 unit, 99 pgTAP, 1 DB concurrency, 1 real Supabase convergence, 49 regression, 19 publisher tests, lint/build/diff/bundle scan. Email thật và hosted deployment vẫn dành cho rollout online. Xem [báo cáo 6B.7](phase-6b7-verification-report.md).
+
 > **2026-09-10 — PHASE 6B.6 COMPLETE / LOCAL VERIFIED:** Executor patch đã được người dùng phê duyệt và áp dụng. Codex đã chạy unit **171/171 PASS**, E2E regression **49/49 PASS** (gồm 4 migration executor cases), Supabase Local real sync **1/1 PASS**, lint PASS, production build PASS và `git diff --check` PASS. Email thật và hosted deployment vẫn chuyển sang đợt online theo kế hoạch. Xem [báo cáo hoàn tất](phase-6b6-completion-progress-2026-09-10.md).
 
 > **Codex chốt L1–L3 (2026-09-09):** Đã đối chiếu code/tests hiện tại với bản vá bàn giao và kết quả 6 lệnh PASS do AG cung cấp; chấp nhận bản vá lease/abort trong phạm vi đó. Lượt này chỉ sửa tài liệu, không đổi code, không chạy lại test, không commit/push. Xem [hồ sơ chốt bản vá](phase-6b6-lease-abort-audit-handoff.md). Còn 5 nhóm việc của 6B.6 chưa hoàn tất; kết quả gate lịch sử không thay thế nghiệm thu các mục này.
@@ -62,8 +64,8 @@ Website hiện chưa được coi là production hoàn chỉnh.
 - 6B.3: Local storage tách theo tài khoản.
 - 6B.4: Client-side sync infrastructure.
 - 6B.5: Domain sync và conflict — phase tiếp theo cần review/triển khai.
-- 6B.6: Đã có onboarding/ownership/merge/backup UI và bản vá bảo toàn dữ liệu; CHƯA HOÀN TẤT pipeline và nghiệm thu thực tế.
-- 6B.7: Security và regression verification cuối Phase 6B.
+- 6B.6: Hoàn tất và commit tại `37daf2f`; migration, merge, backup/restore, account isolation và durability đã được nghiệm thu local.
+- 6B.7: Hoàn tất implementation và verification local; email thật và hosted deployment chờ rollout online.
 
 ---
 

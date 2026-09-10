@@ -166,10 +166,13 @@ test.describe("Publisher UI Workflow E2E", () => {
     // Wait for redirect to Home
     await expect(page).toHaveURL("/");
 
-    // 2. Open AccountMenu dropdown and click "Đăng truyện"
-    await page.click("button.account-menu-trigger");
-    await page.click('a:has-text("Đăng truyện")');
+    // 2. Admin publisher entry remains directly visible on a mobile viewport
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobilePublisherLink = page.locator("a.publisher-mobile-link");
+    await expect(mobilePublisherLink).toBeVisible();
+    await mobilePublisherLink.click();
     await expect(page).toHaveURL("/dang-truyen");
+    await page.setViewportSize({ width: 1280, height: 900 });
 
     // 3. Fill in book metadata
     await page.fill("#title", "Nam Quốc Sơn Hà");

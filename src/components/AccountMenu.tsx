@@ -74,7 +74,8 @@ export const AccountMenu: React.FC = () => {
             </Link>
           )}
 
-          <button
+          {import.meta.env.DEV && import.meta.env.VITE_DATA_MIGRATION_TOOLS === "true" && (
+            <button
             type="button"
             className="account-dropdown-action"
             onClick={() => {
@@ -86,6 +87,7 @@ export const AccountMenu: React.FC = () => {
           >
             Quản lý dữ liệu thiết bị
           </button>
+          )}
 
           <button
             type="button"

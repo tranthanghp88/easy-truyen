@@ -68,17 +68,7 @@ export function AnonymousDataMigrationProvider({ children }: { children: ReactNo
         setDeferredDatasetId(el.deferredDatasetId);
         setRestorableBackups(backups);
 
-        const isClosedInSession =
-          typeof sessionStorage !== "undefined" &&
-          sessionStorage.getItem(`novel-reader:migration-dialog-closed:${user.id}`) === "true";
-
-        if (
-          el.eligible &&
-          !isClosedInSession &&
-          (!el.pendingManifest || (el.pendingManifest.status !== "completed" && el.pendingManifest.status !== "deferred"))
-        ) {
-          setDialogOpen(true);
-        }
+        setDialogOpen(false);
         void triggerAutoResume();
       });
     } else {
@@ -102,9 +92,19 @@ export function AnonymousDataMigrationProvider({ children }: { children: ReactNo
       try {
         do {
           resumeQueued = false;
-          const resumed = await resumePendingMigration(initialUserId, {
-            tabId: currentTabId, transport: getMigrationTransport(), signal: controller.signal,
-          });
+          const transport = getMigrationTransport();
+          const eligibility = getMigrationEligibility(initialUserId);
+          let resumed: MigrationManifest | null = null;
+          if (eligibility.eligible && !eligibility.pendingManifest && transport) {
+            resumed = await executeAnonymousDataMigration(
+              initialUserId, eligibility.inspection.datasetId, "merge",
+              { tabId: currentTabId, transport, signal: controller.signal },
+            );
+          } else {
+            resumed = await resumePendingMigration(initialUserId, {
+              tabId: currentTabId, transport, signal: controller.signal,
+            });
+          }
           if (!active || userRef.current !== initialUserId || getAuthGeneration() !== initialGen) return;
           if (resumed) {
             setPendingManifest(resumed);

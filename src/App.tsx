@@ -29,7 +29,7 @@ export default function App() {
           <PersistenceScopeProvider>
             <SyncProvider>
               <SpeechReaderProvider>
-                <LocalDataMigrationDialog />
+                {import.meta.env.DEV && import.meta.env.VITE_DATA_MIGRATION_TOOLS === "true" && <LocalDataMigrationDialog />}
                 <Routes>
             <Route path="/" element={<LibraryPage />} />
             <Route path="/library" element={<Navigate to="/" replace />} />

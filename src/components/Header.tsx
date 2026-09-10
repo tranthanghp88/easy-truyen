@@ -8,7 +8,7 @@ import { AccountMenu } from "./AccountMenu";
 export function Header() {
   const [themeId, setThemeId] = useState(() => progressStorage.getThemeId());
   const isDark = THEMES[themeId]?.mode === "dark";
-  const { status } = useAuth();
+  const { status, user } = useAuth();
 
   useEffect(() => {
     const syncTheme = () => setThemeId(progressStorage.getThemeId());
@@ -37,6 +37,9 @@ export function Header() {
         )}
       </nav>
       <div className="header-actions">
+        {status === "authenticated" && user?.app_metadata?.role === "admin" && import.meta.env.VITE_PUBLISHER_ENABLED !== "false" && (
+          <NavLink className="publisher-mobile-link" to="/dang-truyen">Đăng truyện</NavLink>
+        )}
         <button
           className="icon-button"
           type="button"

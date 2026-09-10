@@ -10,7 +10,7 @@ function mockAccessToken(userId: string, email: string): string {
   })}.signature`;
 }
 
-test("onboarding dialog appears when anonymous data exists and executes Keep Local choice", async ({ page, context }) => {
+test("guest reading data migrates automatically after sign-in without technical dialog", async ({ page, context }) => {
   page.on("console", (msg) => {
     if (msg.type() === "error") console.log("PAGE ERROR:", msg.text());
   });
@@ -18,7 +18,16 @@ test("onboarding dialog appears when anonymous data exists and executes Keep Loc
   await context.addInitScript((jwt) => {
     (window as Window & Record<string, unknown>).__MOCK_SUPABASE_URL__ = "https://mock.supabase.co";
     (window as Window & Record<string, unknown>).__MOCK_SUPABASE_KEY__ = jwt;
-    (window as Window & Record<string, unknown>).__E2E_MODE__ = true;
+    const target = window as Window & Record<string, unknown>;
+    target.__E2E_MODE__ = true;
+    target.__E2E_SYNC_TRANSPORT__ = {
+      supports: () => true,
+      send: async (mutation: { payload: unknown }) => ({ status: "applied", serverRevision: 1, current: mutation.payload }),
+      getSnapshotCutoff: async () => "2026-09-12T00:00:00.000Z",
+      getReadingHistorySnapshot: async () => [],
+      listDomainPage: async () => ({ items: [], hasMore: false, nextCursor: null }),
+    };
+    localStorage.setItem("novel-reader:dataset-id", "ds-auto-e2e");
 
     // Pre-populate anonymous reading data
     localStorage.setItem(
@@ -68,24 +77,27 @@ test("onboarding dialog appears when anonymous data exists and executes Keep Loc
 
   await expect(page).toHaveURL("/");
 
-  // Migration modal dialog should appear
-  const dialogHeader = page.locator("#migration-dialog-title");
-  await expect(dialogHeader).toBeVisible({ timeout: 10_000 });
-  await expect(dialogHeader).toHaveText("Nhập dữ liệu trên thiết bị vào tài khoản");
-
-  // Click "Tạm dùng trên thiết bị (Keep Local)"
-  const keepLocalBtn = page.getByRole("button", { name: "Tạm dùng trên thiết bị (Keep Local)" });
-  await expect(keepLocalBtn).toBeVisible();
-  await keepLocalBtn.click();
-
-  // Modal dialog should close
-  await expect(dialogHeader).not.toBeVisible();
+  await expect(page.locator("#migration-dialog-title")).toHaveCount(0);
+  await expect.poll(async () => page.evaluate(() => {
+    const raw = localStorage.getItem("novel-reader:migration-manifest:user-migration-e2e:ds-auto-e2e");
+    if (!raw) return false;
+    return ["pending-sync", "completed"].includes(JSON.parse(raw).status);
+  }), { timeout: 15_000 }).toBe(true);
+  const state = await page.evaluate(() => ({
+    guest: localStorage.getItem("novel-reader:anonymous:reading-progress:v2"),
+    archived: localStorage.getItem("novel-reader:local:user-migration-e2e:ds-auto-e2e:reading-progress:v2"),
+    queued: Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+      .some((key) => key?.startsWith("novel-reader:user:user-migration-e2e:sync-outbox:v1:mutation:")),
+  }));
+  expect(state.guest).toBeNull();
+  expect(state.archived).toContain("book-e2e");
+  expect(state.queued).toBe(true);
 });
 
 // These cases execute the production service with controlled network responses in
 // an isolated Playwright context. They do not write the personal catalog or DB.
 test("executor merges both guest sources after complete cloud pagination", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/favicon.svg");
   const result = await page.evaluate(async () => {
     const migrationUrl = "/src/services/anonymousDataMigration.ts";
     const scopeUrl = "/src/services/storageScope.ts";
@@ -138,7 +150,7 @@ test("executor merges both guest sources after complete cloud pagination", async
 });
 
 test("executor page-two failure preserves guest and retries without replacing operation", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/favicon.svg");
   const result = await page.evaluate(async () => {
     const url = "/src/services/anonymousDataMigration.ts";
     const { executeAnonymousDataMigration } = await import(url);
@@ -179,7 +191,7 @@ test("executor page-two failure preserves guest and retries without replacing op
 });
 
 test("executor handoff interrupted after archive write recovers on reload", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/favicon.svg");
   await page.evaluate(async () => {
     const url = "/src/services/anonymousDataMigration.ts";
     const { executeAnonymousDataMigration } = await import(url);
@@ -203,7 +215,7 @@ test("executor handoff interrupted after archive write recovers on reload", asyn
     };
     try { await executeAnonymousDataMigration("migration-crash", "ds-interrupted", "keep-local"); } catch { /* page reload restores storage API */ }
   });
-  await page.reload();
+  await page.goto("/");
   await expect.poll(() => page.evaluate(() =>
     Object.keys(localStorage).filter((key) => key.startsWith("novel-reader:durable-writes:")).length)).toBe(0);
   const state = await page.evaluate(() => ({
