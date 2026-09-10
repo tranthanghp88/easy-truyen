@@ -23,6 +23,8 @@ interface ImportMetaEnv {
   readonly VITE_SUPABASE_URL?: string;
   readonly VITE_SUPABASE_PUBLISHABLE_KEY?: string;
   readonly VITE_SUPABASE_ANON_KEY?: string;
+  readonly VITE_NOVEL_DATA_BASE_URL?: string;
+  readonly VITE_PUBLISHER_API_URL?: string;
 }
 
 interface ImportMeta {

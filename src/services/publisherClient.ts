@@ -31,7 +31,7 @@ export async function publishBook(
 
   const baseUrl = (
     typeof window !== "undefined" && window.__PUBLISHER_API_URL__
-  ) || "/api/publisher/publish";
+  ) || import.meta.env.VITE_PUBLISHER_API_URL || "/api/publisher/publish";
   let response: Response;
   try {
     response = await fetch(baseUrl, {
