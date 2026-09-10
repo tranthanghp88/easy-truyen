@@ -1,28 +1,21 @@
-import { getStorageScope } from "./storageScope";
+import { buildMutationKey, getStorageScope } from "./storageScope";
 import { acquireWriteLock } from "./syncWriteLock";
 import {
   captureConflictStoreSnapshot,
-  clearConflictExactSync,
   getConflict,
   notifyConflictChanged,
-  restoreConflictStoreSnapshotVerified,
 } from "./syncConflictStore";
 import {
-  captureOutboxMutationSnapshot,
-  deleteOutboxMutationExactInternal,
   enqueueInternal,
   getAllMutationsForUser,
   notifyOutboxChanged,
-  restoreOutboxMutationSnapshotVerified,
 } from "./syncOutbox";
 import {
   applyValidatedServerCurrent,
-  captureDomainApplySnapshot,
   notifyDomainChange,
-  restoreDomainApplySnapshotVerified,
 } from "./syncLocalApply";
 import { generateUuid } from "./syncDevice";
-import { markSyncRecovery } from "./syncRecovery";
+import { getAuthGeneration } from "./syncTab";
 import {
   validateReadingProgressPayload,
   validateSpeechProgressPayload,
@@ -31,6 +24,13 @@ import {
   validateUserSettingPayload,
 } from "./syncDomainValidators";
 import type { SyncDomain, SyncMutation } from "./syncTypes";
+import {
+  beginDurableWrites,
+  recoverDurableWrites,
+  assertReceiptIntent,
+  linkReplacementMutation,
+  recordTerminalReceipt,
+} from "./anonymousDataReceipts";
 
 export interface ConflictResolutionTarget {
   domain: SyncDomain;
@@ -72,153 +72,82 @@ function assertExactConflict(
   return conflict;
 }
 
-function rollbackResolution(steps: Array<() => void>): void {
-  let rollbackFailed = false;
-  for (const step of steps) {
-    try {
-      step();
-    } catch {
-      rollbackFailed = true;
-    }
-  }
-  if (rollbackFailed) {
-    try { markSyncRecovery("sync-resolution-rollback-failed"); } catch { /* best effort */ }
-    throw new Error("sync-resolution-rollback-failed");
-  }
+function boundary(userId: string, generation: number): void {
+  const scope = getStorageScope();
+  if (scope.kind !== "user" || scope.userId !== userId || getAuthGeneration() !== generation) throw new Error("user-id-mismatch");
 }
 
-export async function resolveKeepCloud(
-  userId: string,
-  tabId: string,
-  target: ConflictResolutionTarget
-): Promise<ResolveResult> {
-  const scope = getStorageScope();
-  if (scope.kind !== "user" || scope.userId !== userId) throw new Error("user-id-mismatch");
-
-  await acquireWriteLock(userId, tabId, async () => {
+export async function resolveKeepCloud(userId: string, tabId: string, target: ConflictResolutionTarget): Promise<ResolveResult> {
+  const generation = getAuthGeneration();
+  boundary(userId, generation);
+  await acquireWriteLock(userId, tabId, () => {
+    recoverDurableWrites(userId);
+    boundary(userId, generation);
     const conflict = assertExactConflict(userId, target);
-    const blockedMutation = getAllMutationsForUser(userId).find(
-      (mutation) => mutation.domain === target.domain &&
-        mutation.entityKey === target.entityKey &&
-        mutation.mutationId === target.mutationId &&
-        mutation.status === "blocked"
-    );
-    if (!blockedMutation) throw new Error("blocked-mutation-not-found");
-    if (!validateCloudPayload(target.domain, conflict.cloudValue)) {
-      throw new Error("cloud-value-invalid");
-    }
-
-    const domainSnapshot = captureDomainApplySnapshot(userId, target.domain, target.entityKey);
-    const outboxSnapshot = captureOutboxMutationSnapshot(userId, target.mutationId);
-    const conflictSnapshot = captureConflictStoreSnapshot(userId);
-    if (outboxSnapshot.raw === null) throw new Error("blocked-mutation-not-found");
-
+    const mutation = getAllMutationsForUser(userId).find((m) => m.mutationId === target.mutationId && m.status === "blocked");
+    if (!mutation || mutation.domain !== target.domain || mutation.entityKey !== target.entityKey) throw new Error("blocked-mutation-not-found");
+    if (!validateCloudPayload(target.domain, conflict.cloudValue)) throw new Error("cloud-value-invalid");
+    assertReceiptIntent(userId, mutation);
+    const registry = JSON.parse(captureConflictStoreSnapshot(userId).raw ?? "{}");
+    delete registry[`${target.domain}:${target.entityKey}`];
+    const transaction = beginDurableWrites(userId);
     try {
-      applyValidatedServerCurrent(
-        userId,
-        target.domain,
-        target.entityKey,
-        "applied",
-        target.serverRevision,
-        conflict.cloudValue,
-        target.mutationId,
-        { deferNotification: true }
-      );
-      deleteOutboxMutationExactInternal(userId, target.mutationId, outboxSnapshot.raw);
-      clearConflictExactSync(
-        userId,
-        target.domain,
-        target.entityKey,
-        target.mutationId,
-        target.serverRevision,
-        { deferNotification: true }
-      );
-      if (getConflict(userId, target.domain, target.entityKey) !== null) {
-        throw new Error("conflict-clear-verification-failed");
+      applyValidatedServerCurrent(userId, target.domain, target.entityKey, "applied", target.serverRevision,
+        conflict.cloudValue, target.mutationId, { deferNotification: true, writer: transaction.write });
+      recordTerminalReceipt(userId, target.mutationId, "conflict", target.serverRevision,
+        { conflictAction: "keep-cloud" }, transaction.write);
+      const mutationKey = buildMutationKey(userId, target.mutationId);
+      try {
+        transaction.write(mutationKey, null);
+      } catch (error) {
+        if (localStorage.getItem(mutationKey) !== null) throw new Error("Outbox delete verification failed", { cause: error });
+        throw error;
       }
-    } catch (error) {
-      rollbackResolution([
-        () => restoreDomainApplySnapshotVerified(domainSnapshot),
-        () => restoreOutboxMutationSnapshotVerified(outboxSnapshot),
-        () => restoreConflictStoreSnapshotVerified(conflictSnapshot),
-      ]);
-      throw error;
-    }
+      transaction.write(`novel-reader:user:${userId}:sync-conflicts:v1`, JSON.stringify(registry));
+      boundary(userId, generation);
+      transaction.commit();
+    } catch (error) { transaction.rollback(); throw error; }
   });
-
   notifyDomainChange(userId, target.domain, target.entityKey);
   notifyOutboxChanged(userId, target.mutationId);
   notifyConflictChanged(userId, target.domain, target.entityKey);
   return { resolved: true, action: "keep-cloud" };
 }
 
-export async function resolveUseDevice(
-  userId: string,
-  tabId: string,
-  target: ConflictResolutionTarget
-): Promise<ResolveResult> {
-  const scope = getStorageScope();
-  if (scope.kind !== "user" || scope.userId !== userId) throw new Error("user-id-mismatch");
-
+export async function resolveUseDevice(userId: string, tabId: string, target: ConflictResolutionTarget): Promise<ResolveResult> {
+  const generation = getAuthGeneration();
+  boundary(userId, generation);
   let newMutationId = "";
   await acquireWriteLock(userId, tabId, async () => {
+    recoverDurableWrites(userId);
+    boundary(userId, generation);
     const conflict = assertExactConflict(userId, target);
-    const blockedMutation = getAllMutationsForUser(userId).find(
-      (mutation) => mutation.domain === target.domain &&
-        mutation.entityKey === target.entityKey &&
-        mutation.mutationId === target.mutationId &&
-        mutation.status === "blocked"
-    );
-    if (!blockedMutation) throw new Error("blocked-mutation-not-found");
-
+    const blocked = getAllMutationsForUser(userId).find((m) => m.mutationId === target.mutationId && m.status === "blocked");
+    if (!blocked || blocked.domain !== target.domain || blocked.entityKey !== target.entityKey) throw new Error("blocked-mutation-not-found");
+    assertReceiptIntent(userId, blocked);
     newMutationId = generateUuid();
-    const rebasedMutation: Omit<SyncMutation, "status" | "retryCount" | "nextRetryAt"> = {
-      formatVersion: 1,
-      mutationId: newMutationId,
-      userId,
-      deviceId: blockedMutation.deviceId,
-      domain: blockedMutation.domain,
-      entityKey: blockedMutation.entityKey,
-      operation: blockedMutation.operation,
-      payload: blockedMutation.payload,
-      baseServerRevision: conflict.serverRevision,
-      explicitIntent: blockedMutation.explicitIntent,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-
-    const oldSnapshot = captureOutboxMutationSnapshot(userId, target.mutationId);
-    const newSnapshot = captureOutboxMutationSnapshot(userId, newMutationId);
-    const conflictSnapshot = captureConflictStoreSnapshot(userId);
-    if (oldSnapshot.raw === null || newSnapshot.raw !== null) throw new Error("outbox-identity-mismatch");
-
+    const now = new Date().toISOString();
+    const replacement: SyncMutation = { ...blocked, mutationId: newMutationId, baseServerRevision: conflict.serverRevision,
+      status: "pending", retryCount: 0, nextRetryAt: null, processingAttemptId: undefined,
+      blockedReason: undefined, lastErrorCode: undefined, createdAt: now, updatedAt: now };
+    const registry = JSON.parse(captureConflictStoreSnapshot(userId).raw ?? "{}");
+    delete registry[`${target.domain}:${target.entityKey}`];
+    const transaction = beginDurableWrites(userId);
     try {
-      const written = await enqueueInternal(userId, rebasedMutation, { deferNotification: true });
-      if (written.mutationId !== newMutationId || written.status !== "pending") {
-        throw new Error("rebased-mutation-verification-failed");
+      await enqueueInternal(userId, replacement, { deferNotification: true, writer: transaction.write });
+      boundary(userId, generation);
+      linkReplacementMutation(userId, target.mutationId, newMutationId, replacement, transaction.write);
+      const mutationKey = buildMutationKey(userId, target.mutationId);
+      try {
+        transaction.write(mutationKey, null);
+      } catch (error) {
+        if (localStorage.getItem(mutationKey) !== null) throw new Error("Outbox delete verification failed", { cause: error });
+        throw error;
       }
-      deleteOutboxMutationExactInternal(userId, target.mutationId, oldSnapshot.raw);
-      clearConflictExactSync(
-        userId,
-        target.domain,
-        target.entityKey,
-        target.mutationId,
-        target.serverRevision,
-        { deferNotification: true }
-      );
-      if (getConflict(userId, target.domain, target.entityKey) !== null) {
-        throw new Error("conflict-clear-verification-failed");
-      }
-    } catch (error) {
-      rollbackResolution([
-        () => restoreOutboxMutationSnapshotVerified(newSnapshot),
-        () => restoreOutboxMutationSnapshotVerified(oldSnapshot),
-        () => restoreConflictStoreSnapshotVerified(conflictSnapshot),
-      ]);
-      throw error;
-    }
+      transaction.write(`novel-reader:user:${userId}:sync-conflicts:v1`, JSON.stringify(registry));
+      transaction.commit();
+    } catch (error) { transaction.rollback(); throw error; }
   });
-
   notifyOutboxChanged(userId, target.mutationId);
   notifyOutboxChanged(userId, newMutationId);
   notifyConflictChanged(userId, target.domain, target.entityKey);

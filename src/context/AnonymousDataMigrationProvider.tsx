@@ -3,12 +3,20 @@ import { useAuth } from "../auth/useAuth";
 import {
   getMigrationEligibility,
   executeAnonymousDataMigration,
+  resumePendingMigration,
   type AnonymousDatasetInspection,
   type MigrationManifest,
   type MigrationConsent,
 } from "../services/anonymousDataMigration";
 import { restoreDatasetBackup, listRestorableDatasetBackups, type DatasetBackupEnvelope } from "../services/anonymousDataBackup";
-import { getAuthGeneration } from "../services/syncTab";
+import { getAuthGeneration, currentTabId } from "../services/syncTab";
+import { SupabaseSyncTransport } from "../services/supabaseSyncTransport";
+import { isSupabaseConfigured } from "../lib/supabase";
+
+function getMigrationTransport() {
+  if (import.meta.env.DEV && window.__E2E_MODE__ === true) return window.__E2E_SYNC_TRANSPORT__;
+  return isSupabaseConfigured ? new SupabaseSyncTransport() : undefined;
+}
 import { setActiveLocalDatasetId } from "../services/storageScope";
 
 interface AnonymousDataMigrationContextValue {
@@ -46,6 +54,9 @@ export function AnonymousDataMigrationProvider({ children }: { children: ReactNo
 
   useEffect(() => {
     let active = true;
+    let resumeRunning = false;
+    let resumeQueued = false;
+    const controller = new AbortController();
     if (authStatus === "authenticated" && user) {
       const el = getMigrationEligibility(user.id);
       const backups = listRestorableDatasetBackups(user.id);
@@ -68,6 +79,7 @@ export function AnonymousDataMigrationProvider({ children }: { children: ReactNo
         ) {
           setDialogOpen(true);
         }
+        void triggerAutoResume();
       });
     } else {
       queueMicrotask(() => {
@@ -81,6 +93,42 @@ export function AnonymousDataMigrationProvider({ children }: { children: ReactNo
       });
     }
 
+    const triggerAutoResume = async () => {
+      if (!active || !user || authStatus !== "authenticated") return;
+      if (resumeRunning) { resumeQueued = true; return; }
+      resumeRunning = true;
+      const initialUserId = user.id;
+      const initialGen = getAuthGeneration();
+      try {
+        do {
+          resumeQueued = false;
+          const resumed = await resumePendingMigration(initialUserId, {
+            tabId: currentTabId, transport: getMigrationTransport(), signal: controller.signal,
+          });
+          if (!active || userRef.current !== initialUserId || getAuthGeneration() !== initialGen) return;
+          if (resumed) {
+            setPendingManifest(resumed);
+            if (resumed.status === "completed") {
+              setEligible(false);
+              setDialogOpen(false);
+            }
+          }
+        } while (active && resumeQueued);
+      } catch (e) {
+        if (active && userRef.current === initialUserId && getAuthGeneration() === initialGen) {
+          setError(e instanceof Error ? e.message : "Không thể tiếp tục nhập dữ liệu.");
+        }
+      } finally {
+        resumeRunning = false;
+      }
+    };
+
+    const handleOutboxOrConflict = (event: Event) => {
+      const eventUserId = (event as CustomEvent<{ userId?: string }>).detail?.userId;
+      if (event.type !== "online" && eventUserId !== user?.id) return;
+      void triggerAutoResume();
+    };
+
     const handleOpenMigration = () => {
       if (user) {
         const el = getMigrationEligibility(user.id);
@@ -93,9 +141,16 @@ export function AnonymousDataMigrationProvider({ children }: { children: ReactNo
       }
     };
     window.addEventListener("novel-open-migration", handleOpenMigration);
+    window.addEventListener("sync-outbox-changed", handleOutboxOrConflict);
+    window.addEventListener("sync-conflict-changed", handleOutboxOrConflict);
+    window.addEventListener("online", handleOutboxOrConflict);
     return () => {
       active = false;
+      controller.abort();
       window.removeEventListener("novel-open-migration", handleOpenMigration);
+      window.removeEventListener("sync-outbox-changed", handleOutboxOrConflict);
+      window.removeEventListener("sync-conflict-changed", handleOutboxOrConflict);
+      window.removeEventListener("online", handleOutboxOrConflict);
     };
   }, [user, authStatus]);
 
@@ -119,7 +174,9 @@ export function AnonymousDataMigrationProvider({ children }: { children: ReactNo
     setIsMigrating(true);
     setError(null);
     try {
-      const manifest = await executeAnonymousDataMigration(initialUserId, inspection.datasetId, consent);
+      const manifest = await executeAnonymousDataMigration(initialUserId, inspection.datasetId, consent, {
+        tabId: currentTabId, transport: getMigrationTransport(),
+      });
       if (userRef.current !== initialUserId || getAuthGeneration() !== initialGeneration) return;
       setPendingManifest(manifest);
       if (manifest.status !== "completed") {
@@ -199,7 +256,17 @@ export function AnonymousDataMigrationProvider({ children }: { children: ReactNo
         restorableBackups,
         executeChoice,
         restoreBackup,
-        openDialog: () => setDialogOpen(true),
+        openDialog: () => {
+          if (user) {
+            const el = getMigrationEligibility(user.id);
+            setInspection(el.inspection);
+            setEligible(el.eligible);
+            setPendingManifest(el.pendingManifest);
+            setDeferredDatasetId(el.deferredDatasetId);
+            setError(null);
+          }
+          setDialogOpen(true);
+        },
         closeDialog: handleCloseDialog,
       }}
     >

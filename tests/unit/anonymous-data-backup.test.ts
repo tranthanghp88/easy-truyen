@@ -5,6 +5,7 @@ import {
   listRestorableDatasetBackups,
   restoreDatasetBackup,
   buildBackupKey,
+  recoverInterruptedRestoreJournals,
 } from "../../src/services/anonymousDataBackup";
 import { buildScopedKey, setStorageScope, STORAGE_DOMAINS } from "../../src/services/storageScope";
 
@@ -94,4 +95,45 @@ test("restoreDatasetBackup preserves three bookmarks and two reading records in 
 
   assert.deepEqual(JSON.parse(storage.getItem(restoredReadingKey)!), readingData);
   assert.deepEqual(JSON.parse(storage.getItem(restoredBookmarksKey)!), bookmarksData);
+});
+
+test("recoverInterruptedRestoreJournals removes only verified restore values", () => {
+  const userId = "user-test-recovery";
+  const restoreId = "rst-test-1";
+  const restoredDatasetId = "ds-restored-temp";
+  const value = JSON.stringify({ book1: { progressPercent: 10 } });
+  const bookmarkValue = JSON.stringify([{ id: "bm-1" }]);
+  storage.setItem(buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.reading), value);
+  storage.setItem(buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.bookmarks), bookmarkValue);
+  const backup = createVerifiedDatasetBackup(userId, "ds-source", { kind: "legacy" });
+  const plannedKey = `novel-reader:local:${userId}:${restoredDatasetId}:reading-progress:v2`;
+  const writtenKey = `novel-reader:local:${userId}:${restoredDatasetId}:bookmarks:v1`;
+  const journalKey = `novel-reader:restore-journal:${userId}:${restoreId}`;
+  storage.setItem(plannedKey, value);
+  storage.setItem(writtenKey, bookmarkValue);
+  storage.setItem(journalKey, JSON.stringify({ restoreId, backupId: backup.backupId, userId, restoredDatasetId,
+    plannedKeys: [plannedKey, writtenKey], writtenKeys: [writtenKey], status: "running", startedAt: new Date().toISOString() }));
+  recoverInterruptedRestoreJournals(userId);
+  assert.equal(storage.getItem(plannedKey), null);
+  assert.equal(storage.getItem(writtenKey), null);
+  assert.equal(JSON.parse(storage.getItem(journalKey)!).status, "rolled-back");
+  storage.setItem(plannedKey, "new-user-data");
+  recoverInterruptedRestoreJournals(userId);
+  assert.equal(storage.getItem(plannedKey), "new-user-data");
+});
+
+test("restore recovery preserves changed targets and the raw journal", () => {
+  const userId = "user-test-recovery";
+  const restoreId = "rst-changed";
+  storage.setItem(buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.reading), "original");
+  const backup = createVerifiedDatasetBackup(userId, "ds-source", { kind: "legacy" });
+  const key = `novel-reader:local:${userId}:ds-target:reading-progress:v2`;
+  const journalKey = `novel-reader:restore-journal:${userId}:${restoreId}`;
+  const raw = JSON.stringify({ restoreId, backupId: backup.backupId, userId, restoredDatasetId: "ds-target",
+    plannedKeys: [key], writtenKeys: [key], status: "running", startedAt: new Date().toISOString() });
+  storage.setItem(key, "changed-by-user");
+  storage.setItem(journalKey, raw);
+  assert.throws(() => recoverInterruptedRestoreJournals(userId), /target changed/);
+  assert.equal(storage.getItem(key), "changed-by-user");
+  assert.equal(storage.getItem(journalKey), raw);
 });

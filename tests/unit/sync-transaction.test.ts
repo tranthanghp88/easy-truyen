@@ -436,3 +436,138 @@ test("migration recovery rejects forged ownership before deleting outbox data", 
   assert.equal(localStorage.getItem(key), raw);
   assert.equal(getPersistenceMode(), "recovery");
 });
+
+function receiptMutation(): SyncMutation {
+  return { formatVersion: 1, mutationId: "550e8400-e29b-41d4-a716-446655440091", userId: "user_123",
+    deviceId: "550e8400-e29b-41d4-a716-446655440092", domain: "chapter-state", entityKey: "book:chapter",
+    operation: "upsert", payload: { chapterId: "chapter", chapterNumber: 1, status: "completed" }, baseServerRevision: null,
+    status: "pending", retryCount: 0, nextRetryAt: null, createdAt: "2026-09-10T00:00:00Z", updatedAt: "2026-09-10T00:00:00Z" };
+}
+
+test("durable journal restores all preimages after interruption between writes", async () => {
+  localStorage.clear(); setPersistenceMode("read-write");
+  const { beginDurableWrites, recoverDurableWrites } = await import("../../src/services/anonymousDataReceipts");
+  const first = "novel-reader:user:user_123:reading-progress:v2";
+  const second = "novel-reader:user:user_123:sync-metadata:v1";
+  localStorage.setItem(first, "original");
+  const transaction = beginDurableWrites("user_123");
+  transaction.write(first, "changed"); transaction.write(second, "metadata");
+  // Deliberately leave the transaction unfinished, as after a process exit.
+  recoverDurableWrites("user_123");
+  assert.equal(localStorage.getItem(first), "original");
+  assert.equal(localStorage.getItem(second), null);
+  localStorage.setItem(first, "later edit");
+  recoverDurableWrites("user_123");
+  assert.equal(localStorage.getItem(first), "later edit");
+});
+
+test("durable recovery validates every target before restoring any key", async () => {
+  localStorage.clear(); setPersistenceMode("read-write");
+  const { beginDurableWrites, recoverDurableWrites } = await import("../../src/services/anonymousDataReceipts");
+  const first = "novel-reader:user:user_123:reading-progress:v2";
+  const second = "novel-reader:user:user_123:sync-metadata:v1";
+  const transaction = beginDurableWrites("user_123");
+  transaction.write(first, "planned"); transaction.write(second, "metadata");
+  localStorage.setItem(second, "newer unrelated write");
+  assert.throws(() => recoverDurableWrites("user_123"), /changed/);
+  assert.equal(localStorage.getItem(first), "planned");
+  assert.equal(localStorage.getItem(second), "newer unrelated write");
+  assert.equal(getPersistenceMode(), "recovery");
+});
+
+test("durable journal rejects another UID and credential keys before data writes", async () => {
+  localStorage.clear(); setPersistenceMode("read-write");
+  const { beginDurableWrites } = await import("../../src/services/anonymousDataReceipts");
+  const transaction = beginDurableWrites("user_123");
+  assert.throws(() => transaction.write("novel-reader:user:user_other:reading-progress:v2", "bad"), /allowlist/);
+  assert.throws(() => transaction.write("sb-project-auth-token", "bad"), /allowlist/);
+  transaction.rollback();
+  assert.equal(localStorage.getItem("sb-project-auth-token"), null);
+});
+
+test("completed journal cleanup never rolls back edits made after commit", async (t) => {
+  localStorage.clear(); setPersistenceMode("read-write");
+  const { beginDurableWrites, recoverDurableWrites } = await import("../../src/services/anonymousDataReceipts");
+  const key = "novel-reader:user:user_123:reader-settings:v1";
+  const transaction = beginDurableWrites("user_123");
+  transaction.write(key, "committed");
+  const remove = localStorage.removeItem;
+  t.after(() => { localStorage.removeItem = remove; });
+  localStorage.removeItem = (target: string) => {
+    if (target.startsWith("novel-reader:durable-writes:")) throw new Error("cleanup interrupted");
+    remove(target);
+  };
+  transaction.commit();
+  localStorage.removeItem = remove;
+  localStorage.setItem(key, "new edit");
+  recoverDurableWrites("user_123");
+  assert.equal(localStorage.getItem(key), "new edit");
+});
+
+test("receipt identity accepts revision rebase but rejects a changed payload", async () => {
+  localStorage.clear(); setPersistenceMode("read-write");
+  const { registerMigrationLedger, assertReceiptIntent, getReceipt } = await import("../../src/services/anonymousDataReceipts");
+  const mutation = receiptMutation();
+  registerMigrationLedger("user_123", "ds-proof", "op-proof", "checksum", [mutation]);
+  const before = getReceipt("user_123", mutation.mutationId);
+  assert.doesNotThrow(() => assertReceiptIntent("user_123", { ...mutation, baseServerRevision: 3, retryCount: 2 }));
+  assert.throws(() => assertReceiptIntent("user_123", { ...mutation, payload: { chapterId: "different" } }), /immutable/);
+  assert.deepEqual(getReceipt("user_123", mutation.mutationId), before);
+});
+
+test("batch rollback restores submitted receipt together with only the new mutation", async (t) => {
+  localStorage.clear(); setPersistenceMode("read-write"); setStorageScope({ kind: "user", userId: "user_123" });
+  await syncOutbox.initialize("user_123");
+  const { registerMigrationLedger, getReceipt } = await import("../../src/services/anonymousDataReceipts");
+  const { commitMigrationBatch } = await import("../../src/services/syncTransaction");
+  const mutation = receiptMutation();
+  registerMigrationLedger("user_123", "ds-proof", "op-proof", "checksum", [mutation]);
+  const archive = "novel-reader:local:user_123:ds-proof:reading-progress:v2";
+  const set = localStorage.setItem;
+  t.after(() => { localStorage.setItem = set; });
+  let injected = false;
+  localStorage.setItem = (key: string, value: string) => {
+    set(key, value);
+    if (key === archive && !injected) { injected = true; throw new Error("write succeeded then interrupted"); }
+  };
+  await assert.rejects(commitMigrationBatch("user_123", "tab-test", [mutation], [{ key: archive, value: "archive" }], "op-proof", () => {}, "ds-proof"));
+  assert.equal(await syncOutbox.get("user_123", mutation.mutationId), undefined);
+  assert.equal(getReceipt("user_123", mutation.mutationId)?.status, "registered");
+  assert.equal(localStorage.getItem(archive), null);
+});
+
+for (const failRemoval of [false, true]) {
+  test(`unresolved resolution binds original ledger atomically (failure=${failRemoval})`, async (t) => {
+    localStorage.clear(); setPersistenceMode("read-write"); setStorageScope({ kind: "user", userId: "user_123" });
+    await syncOutbox.initialize("user_123");
+    const { registerMigrationLedger, getMigrationLedger, getReceipt } = await import("../../src/services/anonymousDataReceipts");
+    const { processResolvedRecord, saveUnresolvedRecords, getUnresolvedRecords, buildUnresolvedKey } = await import("../../src/services/syncUnresolved");
+    const record = { id: "550e8400-e29b-41d4-a716-446655440093", mutationId: receiptMutation().mutationId,
+      operationId: "op-proof", datasetId: "ds-proof", payloadFormat: "local" as const, domain: "chapter-state" as const,
+      bookId: "book", chapterNumber: 1, operation: "upsert" as const, payload: { status: "completed" }, createdAt: "2026-09-10T00:00:00Z" };
+    registerMigrationLedger("user_123", "ds-proof", "op-proof", "checksum", [], undefined, undefined, [record.id]);
+    saveUnresolvedRecords("user_123", [record]);
+    const set = localStorage.setItem;
+    t.after(() => { localStorage.setItem = set; });
+    let injected = false;
+    if (failRemoval) localStorage.setItem = (key: string, value: string) => {
+      set(key, value);
+      if (key === buildUnresolvedKey("user_123") && value === "[]" && !injected) { injected = true; throw new Error("interrupted removal"); }
+    };
+    if (failRemoval) {
+      await assert.rejects(processResolvedRecord("user_123", "tab-test", record, "chapter"));
+      assert.equal(getUnresolvedRecords("user_123").length, 1);
+      assert.equal(getReceipt("user_123", record.mutationId), null);
+      assert.equal(await syncOutbox.get("user_123", record.mutationId), undefined);
+      assert.deepEqual(getMigrationLedger("user_123", "ds-proof")?.unresolvedIds, [record.id]);
+    } else {
+      await processResolvedRecord("user_123", "tab-test", record, "chapter");
+      await processResolvedRecord("user_123", "tab-test", record, "chapter");
+      assert.equal(getUnresolvedRecords("user_123").length, 0);
+      assert.deepEqual(getMigrationLedger("user_123", "ds-proof")?.mutationIds, [record.mutationId]);
+      assert.deepEqual(getMigrationLedger("user_123", "ds-proof")?.unresolvedIds, []);
+      assert.equal(getReceipt("user_123", record.mutationId)?.datasetId, "ds-proof");
+      assert.equal(getReceipt("user_123", record.mutationId)?.status, "submitted");
+    }
+  });
+}

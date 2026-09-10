@@ -7,6 +7,7 @@ test.describe("Novel Reader E2E Regression Suite", () => {
     await expect(page.locator("h1")).toContainText("Những câu chuyện");
     const count = await page.locator(".dense-book-card").count();
     expect(count).toBeGreaterThan(0);
+    await expect(page.locator(".continue-section")).toHaveCount(0);
   });
 
   test("2. Navigation and chapter reader flow", async ({ page }) => {

@@ -1,12 +1,15 @@
 import { UnresolvedRecord } from "./syncDomainTypes";
-import { buildScopedKey, getStorageScope, isValidUserId, STORAGE_DOMAINS } from "./storageScope";
+import { getStorageScope, isValidUserId } from "./storageScope";
 import { novelRepository } from "../data/repository";
 import { generateUuid, getOrInitializeDeviceId } from "./syncDevice";
-import { commitLocalAndEnqueue } from "./syncTransaction";
+import { enqueueInternal, notifyOutboxChanged, getAllMutationsForUser } from "./syncOutbox";
+import { getAuthGeneration } from "./syncTab";
+import type { SyncMutation } from "./syncTypes";
 import { getDomainMetadata } from "./syncMetadata";
 import { validateDomainPayload } from "./syncDomainValidators";
 import { markSyncRecovery } from "./syncRecovery";
 import { acquireWriteLock } from "./syncWriteLock";
+import { beginDurableWrites, recoverDurableWrites, attachResolvedIntent, canonicalJson } from "./anonymousDataReceipts";
 
 function isUnresolvedRecord(value: unknown): value is UnresolvedRecord {
   if (!value || typeof value !== "object") return false;
@@ -19,7 +22,7 @@ function isUnresolvedRecord(value: unknown): value is UnresolvedRecord {
     ["reading-progress", "speech-progress", "chapter-state", "bookmark", "reading-history"].includes(String(item.domain));
 }
 
-function buildUnresolvedKey(userId: string): string {
+export function buildUnresolvedKey(userId: string): string {
   if (!isValidUserId(userId)) throw new Error("Invalid storage user id");
   return `novel-reader:user:${userId}:unresolved-sync:v1`;
 }
@@ -54,6 +57,7 @@ export async function addUnresolvedRecord(
   record: Omit<UnresolvedRecord, "id" | "createdAt">
 ): Promise<void> {
   return acquireWriteLock(userId, tabId, () => {
+    recoverDurableWrites(userId);
     const records = getUnresolvedRecords(userId);
     if (record.operationId && records.some((r) =>
       r.operationId === record.operationId && r.domain === record.domain &&
@@ -75,11 +79,12 @@ export async function addUnresolvedRecord(
       )
   );
 
-  const newRecord: UnresolvedRecord = {
-    ...record,
-    id: generateUuid(),
-    createdAt: new Date().toISOString(),
-  };
+    const newRecord: UnresolvedRecord = {
+      ...record,
+      id: generateUuid(),
+      mutationId: record.mutationId || generateUuid(),
+      createdAt: new Date().toISOString(),
+    };
 
     filtered.push(newRecord);
     saveUnresolvedRecords(userId, filtered);
@@ -96,98 +101,57 @@ export async function resolveChapterId(bookId: string, chapterNumber: number): P
 }
 
 export async function resolvePendingUnresolved(userId: string, tabId: string): Promise<void> {
-  const records = getUnresolvedRecords(userId);
-  if (records.length === 0) return;
-
-  const resolvedIds = new Set<string>();
-
-  for (const record of records) {
+  const generation = getAuthGeneration();
+  for (const record of getUnresolvedRecords(userId)) {
     const chapterId = await resolveChapterId(record.bookId, record.chapterNumber);
-    if (chapterId) {
-      try {
-        // Enqueue successfully resolved record
-        await processResolvedRecord(userId, tabId, record, chapterId);
-        resolvedIds.add(record.id);
-      } catch (err) {
-        console.error("Failed to enqueue resolved record:", err);
-      }
-    }
-  }
-
-  if (resolvedIds.size > 0) {
-    await acquireWriteLock(userId, tabId, () => {
-      saveUnresolvedRecords(userId, getUnresolvedRecords(userId).filter((record) => !resolvedIds.has(record.id)));
-    });
+    if (getAuthGeneration() !== generation) return;
+    if (chapterId) await processResolvedRecord(userId, tabId, record, chapterId, generation);
   }
 }
 
-async function processResolvedRecord(
-  userId: string,
-  tabId: string,
-  record: UnresolvedRecord,
-  chapterId: string
-): Promise<void> {
-  const scope = getStorageScope();
-  if (scope.kind !== "user" || scope.userId !== userId) throw new Error("Storage account changed during unresolved retry");
-  const deviceId = getOrInitializeDeviceId();
-  const mutationId = generateUuid();
-
-  // Get matching local storage key and current raw value
-  let localKey = "";
-  let entityKey = "";
-  const payload = { ...(record.payload as Record<string, unknown>), chapterId };
-
-  switch (record.domain) {
-    case "reading-progress":
-      localKey = `novel-reader:user:${userId}:reading-progress:v2`;
-      entityKey = record.bookId;
-      break;
-    case "speech-progress":
-      localKey = buildScopedKey({ kind: "user", userId }, STORAGE_DOMAINS.speech);
-      entityKey = record.bookId;
-      break;
-    case "chapter-state":
-      localKey = `novel-reader:user:${userId}:chapter-states:v1`;
-      entityKey = `${record.bookId}:${chapterId}`;
-      break;
-    case "bookmark":
-      localKey = `novel-reader:user:${userId}:bookmarks:v1`;
-      entityKey = (record.payload as Record<string, unknown>).bookmarkId as string;
-      break;
-    case "reading-history":
-      localKey = `novel-reader:user:${userId}:reading-history:v1`;
-      entityKey = record.bookId;
-      break;
-    default:
-      throw new Error(`Unsupported unresolved domain: ${record.domain}`);
-  }
-
-  const currentRaw = localStorage.getItem(localKey);
-  const currentScope = getStorageScope();
-  if (currentScope.kind !== "user" || currentScope.userId !== userId) {
-    throw new Error("Storage account changed during unresolved retry");
-  }
-  const metadata = getDomainMetadata(userId, record.domain, entityKey);
-  const baseServerRevision = metadata ? metadata.serverRevision : null;
-
-  if (!validateDomainPayload(record.domain, payload)) {
-    throw new Error(`Invalid resolved payload for domain ${record.domain}`);
-  }
-
-  const mutationInput = {
-    formatVersion: 1 as const,
-    mutationId,
-    userId,
-    deviceId,
-    domain: record.domain,
-    entityKey,
-    operation: record.operation,
-    payload,
-    baseServerRevision,
-    createdAt: record.createdAt,
-    updatedAt: new Date().toISOString(),
+export async function processResolvedRecord(userId: string, tabId: string, record: UnresolvedRecord, chapterId: string,
+  generation = getAuthGeneration()): Promise<void> {
+  const assertBoundary = () => {
+    const scope = getStorageScope();
+    if (scope.kind !== "user" || scope.userId !== userId || getAuthGeneration() !== generation) throw new Error("Storage account changed during unresolved retry");
   };
-
-  // commitLocalAndEnqueue will register the mutation and verify write Lock
-  await commitLocalAndEnqueue(userId, tabId, localKey, currentRaw || "null", mutationInput);
+  assertBoundary();
+  let committed = false;
+  await acquireWriteLock(userId, tabId, async () => {
+    recoverDurableWrites(userId);
+    assertBoundary();
+    const records = getUnresolvedRecords(userId);
+    const stored = records.find((r) => r.id === record.id);
+    if (!stored) return; // Already committed by another resolver.
+    if (canonicalJson(stored) !== canonicalJson(record)) throw new Error("Unresolved record changed during catalog lookup");
+    const payload: Record<string, unknown> = { ...(record.payload as Record<string, unknown>), chapterId };
+    if (record.payloadFormat === "local") {
+      payload.chapterNumber = record.chapterNumber;
+      if (record.domain === "reading-progress" || record.domain === "reading-history") {
+        payload.progressPercent = typeof payload.progressPercent === "number" ? payload.progressPercent / 100 : payload.progressPercent;
+      }
+      if (record.domain === "reading-progress" || record.domain === "speech-progress") payload.clientMutatedAt ??= payload.updatedAt;
+      delete payload.voiceURI;
+    }
+    if (!validateDomainPayload(record.domain, payload)) throw new Error(`Invalid resolved payload for domain ${record.domain}; source retained`);
+    const entityKey = record.domain === "chapter-state" ? `${record.bookId}:${chapterId}`
+      : record.domain === "bookmark" ? String(payload.bookmarkId) : record.bookId;
+    // Do not compete with a newer explicit user edit or active conflict.
+    if (getAllMutationsForUser(userId).some((m) => m.domain === record.domain && m.entityKey === entityKey)) return;
+    if (record.operationId && (!record.datasetId || !record.mutationId)) throw new Error("Legacy unresolved record lacks original ledger binding");
+    const mutation: SyncMutation = { formatVersion: 1, mutationId: record.mutationId ?? generateUuid(), userId,
+      deviceId: getOrInitializeDeviceId(), domain: record.domain, entityKey, operation: record.operation, payload,
+      baseServerRevision: getDomainMetadata(userId, record.domain, entityKey)?.serverRevision ?? null,
+      createdAt: record.createdAt, updatedAt: new Date().toISOString(), status: "pending", retryCount: 0, nextRetryAt: null };
+    const transaction = beginDurableWrites(userId, "sync", record.datasetId ? [record.datasetId] : []);
+    try {
+      if (record.operationId && record.datasetId) attachResolvedIntent(userId, record.datasetId, record.operationId, record.id, mutation, transaction.write);
+      await enqueueInternal(userId, mutation, { deferNotification: true, writer: transaction.write });
+      assertBoundary();
+      transaction.write(buildUnresolvedKey(userId), JSON.stringify(records.filter((r) => r.id !== record.id)));
+      transaction.commit();
+      committed = true;
+    } catch (error) { transaction.rollback(); throw error; }
+  });
+  if (committed) notifyOutboxChanged(userId, record.mutationId);
 }

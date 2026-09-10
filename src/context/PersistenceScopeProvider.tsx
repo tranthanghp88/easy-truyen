@@ -1,21 +1,33 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAuth } from "../auth/useAuth";
 import { migrateLegacyStorageToAnonymous } from "../services/accountStorageMigration";
 import { initPersistence, getPersistenceMode, progressStorage, setPersistenceMode } from "../services/storage";
 import { getActiveLocalDatasetId, setStorageScope, type StorageScope } from "../services/storageScope";
 import { applyTheme } from "../themes/registry";
+import { recoverDurableWrites } from "../services/anonymousDataReceipts";
+import { acquireWriteLock } from "../services/syncWriteLock";
+import { currentTabId } from "../services/syncTab";
 
 type ScopeState =
   | { status: "loading" }
   | { status: "ready"; identity: string; warning?: string }
   | { status: "error"; message: string };
 
-import { getMigrationEligibility } from "../services/anonymousDataMigration";
+import { recoverInterruptedRestoreJournals } from "../services/anonymousDataBackup";
+import { getMigrationEligibility, recoverMigrationHandoffs } from "../services/anonymousDataMigration";
 
 export function PersistenceScopeProvider({ children }: { children: ReactNode }) {
   const { status, user } = useAuth();
   const [scopeState, setScopeState] = useState<ScopeState>({ status: "loading" });
   const [scopeVersion, setScopeVersion] = useState(0);
+  const [retryNonce, setRetryNonce] = useState(0);
+
+  const lastAttemptedIdentityRef = useRef<string | null>(null);
+  const lastErrorIdentityRef = useRef<string | null>(null);
+  const scopeStatusRef = useRef(scopeState.status);
+  useEffect(() => {
+    scopeStatusRef.current = scopeState.status;
+  }, [scopeState.status]);
 
   useEffect(() => {
     const handleScopeEvent = () => setScopeVersion((v) => v + 1);
@@ -51,15 +63,36 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
 
   useEffect(() => {
     if (!target) return;
-    if (scopeState.status === "ready" && scopeState.identity === targetIdentity) {
+    if (lastAttemptedIdentityRef.current === targetIdentity && scopeStatusRef.current === "ready") {
+      return;
+    }
+    if (lastErrorIdentityRef.current === targetIdentity) {
       return;
     }
 
     let active = true;
+    const initialize = async () => {
     try {
+      await recoverMigrationHandoffs();
+      if (!active) return;
+      if (target.kind === "user" || target.kind === "local") {
+        await acquireWriteLock(target.userId, currentTabId, () => {
+          recoverDurableWrites(target.userId);
+          recoverInterruptedRestoreJournals(target.userId);
+        });
+        if (!active) return;
+        const recoveredLocalId = getActiveLocalDatasetId(target.userId);
+        const expectedLocalId = target.kind === "local" ? target.datasetId : null;
+        if (recoveredLocalId !== expectedLocalId) {
+          setScopeVersion((version) => version + 1);
+          return;
+        }
+      }
       const migration = migrateLegacyStorageToAnonymous();
       setStorageScope(target);
-      setPersistenceMode("read-write");
+      if (getPersistenceMode() !== "recovery") {
+        setPersistenceMode("read-write");
+      }
       initPersistence();
       if (getPersistenceMode() === "recovery") throw new Error("Dữ liệu đang được khóa để phục hồi an toàn.");
       applyTheme(progressStorage.getThemeId());
@@ -69,6 +102,8 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
       window.dispatchEvent(new Event("novel-theme"));
       queueMicrotask(() => {
         if (!active) return;
+        lastAttemptedIdentityRef.current = targetIdentity;
+        lastErrorIdentityRef.current = null;
         setScopeState({
           status: "ready",
           identity: targetIdentity,
@@ -80,11 +115,16 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
       });
     } catch {
       queueMicrotask(() => {
-        if (active) setScopeState({ status: "error", message: "Không thể chuẩn bị dữ liệu trên thiết bị. Dữ liệu cũ vẫn được giữ nguyên." });
+        if (active) {
+          lastErrorIdentityRef.current = targetIdentity;
+          setScopeState({ status: "error", message: "Không thể chuẩn bị dữ liệu trên thiết bị. Dữ liệu cũ vẫn được giữ nguyên." });
+        }
       });
     }
+    };
+    void initialize();
     return () => { active = false; };
-  }, [target, targetIdentity, scopeState]);
+  }, [target, targetIdentity, retryNonce]);
 
   if (scopeState.status === "loading" || scopeState.status === "ready" && scopeState.identity !== targetIdentity) {
     return <main className="loading-page"><p>Đang tải dữ liệu tài khoản…</p></main>;
@@ -95,7 +135,15 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
       <main className="loading-page">
         <h1>Không thể mở dữ liệu an toàn</h1>
         <p>{scopeState.message}</p>
-        <button className="primary-button" onClick={() => window.location.reload()}>Tải lại trang</button>
+        <button
+          className="primary-button"
+          onClick={() => {
+            lastErrorIdentityRef.current = null;
+            setRetryNonce((n) => n + 1);
+          }}
+        >
+          Thử lại
+        </button>
       </main>
     );
   }

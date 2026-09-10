@@ -5,7 +5,7 @@ import type { syncOutbox } from "./syncOutbox";
 import type { SyncMutation, SyncTransport, SyncStatus, SyncDomain } from "./syncTypes";
 import { getAuthGeneration } from "./syncTab";
 import { generateUuid } from "./syncDevice";
-import { saveConflict, rehydrateBlockedEntities } from "./syncConflictStore";
+import { rehydrateBlockedEntities } from "./syncConflictStore";
 import { SyncTransportError } from "./supabaseSyncTransport";
 import { SyncPullCoordinator } from "./syncPullCoordinator";
 import { getMigrationEligibility } from "./anonymousDataMigration";
@@ -212,11 +212,37 @@ export class SyncEngine {
     // 1. Verify lease
     if (!this.lease.hasLease()) {
       const acquired = await this.lease.acquire();
+      if (!this.active || genId !== this.generationId) {
+        if (!this.active) this.lease.release();
+        return;
+      }
       if (!acquired) {
         this.updateStatus("idle");
         this.scheduleNextLoop(5000); // Try again in 5s
         return;
       }
+      try {
+        await this.outbox.recoverInterrupted(this.userId, this.tabId);
+      } catch {
+        if (!this.active || genId !== this.generationId) return;
+        // Do not process other writes while an interrupted attempt could not
+        // be recovered. A later explicit start must retry recovery first.
+        this.stop();
+        this.lease.release();
+        this.updateStatus(getPersistenceMode() === "recovery" ? "disabled" : "error");
+        return;
+      }
+    }
+
+    // Acquisition/recovery can wait for another tab's write lock. Cleanup may
+    // have stopped this engine while those operations were pending.
+    if (!this.active || genId !== this.generationId) {
+      if (!this.active) this.lease.release();
+      return;
+    }
+    if (!this.lease.hasLease()) {
+      this.scheduleNextLoop(5000);
+      return;
     }
 
     if (getPersistenceMode() === "recovery") {
@@ -399,17 +425,9 @@ export class SyncEngine {
         this.activeController = null;
         this.scheduleNextLoop(0); // Immediately process next mutation
       } else if (result.status === "conflict") {
+        await this.outbox.recordConflictAttempt(this.userId, this.tabId, mutation.mutationId,
+          processingAttemptId, leaseToken, authGeneration, result.current, result.serverRevision!, signal);
         this.blockedEntities.add(entityKey);
-        await saveConflict(this.userId, {
-          domain: mutation.domain,
-          entityKey: mutation.entityKey,
-          mutationId: mutation.mutationId,
-          localValue: mutation.payload,
-          cloudValue: result.current,
-          serverRevision: result.serverRevision,
-          blockedAt: new Date().toISOString(),
-        }, this.tabId);
-        await this.outbox.block(this.userId, this.tabId, mutation.mutationId, processingAttemptId, "conflict", "conflict");
         this.updateStatus("blocked");
         this.activeController = null;
         this.scheduleNextLoop(0);
@@ -430,10 +448,6 @@ export class SyncEngine {
       const isTransportError = caught instanceof SyncTransportError || (caught && typeof caught === "object" && (caught as { name?: string }).name === "SyncTransportError");
       if (isTransportError) {
         const transErr = caught as SyncTransportError;
-        if (transErr.kind === "aborted") {
-          return;
-        }
-
         if (transErr.kind === "auth") {
           await this.outbox.returnToPending(this.userId, this.tabId, mutation.mutationId, processingAttemptId);
           this.updateStatus("auth-required");
@@ -461,9 +475,10 @@ export class SyncEngine {
       const err = caught instanceof Error ? caught : new Error("sync-transport-error");
       const details = caught as { status?: unknown; headers?: Headers | Record<string, string> };
 
-      if (err.name === "AbortError") {
-        return; // Aborted due to shutdown
-      }
+      // Shutdown, account changes and lease loss already return above. An
+      // abort in a still-active engine needs a durable retry deadline too.
+      const aborted = err.name === "AbortError" ||
+        (isTransportError && (caught as SyncTransportError).kind === "aborted");
 
       // Handle Authentication / Authorization Errors fallback
       const isAuthError = details.status === 401 || details.status === 403;
@@ -474,7 +489,7 @@ export class SyncEngine {
         return;
       }
 
-      let errorCode = "transport-error";
+      let errorCode = aborted ? "aborted" : "transport-error";
       if (typeof details.status === "number") {
         errorCode = String(details.status);
       } else if (err.name === "TypeError" || err.message === "Failed to fetch") {

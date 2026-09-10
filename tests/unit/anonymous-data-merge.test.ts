@@ -170,3 +170,74 @@ test("Section D: user settings payloads include valid clientMutatedAt timestamp"
   assert.equal(typeof (themeAction?.payload as any).clientMutatedAt, "string");
 });
 
+test("Checkpoint P2: buildAnonymousMergePlan respects cloud bookmark tombstone and defers pending mutations", () => {
+  const legacyBookmarks = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.bookmarks);
+  const bmId = "550e8400-e29b-41d4-a716-846655440001";
+  storage.setItem(legacyBookmarks, JSON.stringify([
+    {
+      id: bmId,
+      bookId: "b1",
+      chapterId: "ch1",
+      chapterNumber: 1,
+      paragraphIndex: 0,
+      note: "Local bookmark",
+      createdAt: "2026-09-08T00:00:00.000Z",
+    },
+  ]));
+
+  // 1. Cloud has tombstone for this bookmark (current === false)
+  const planWithTombstone = buildAnonymousMergePlan("user-1", "ds-bm", { kind: "legacy" }, {
+    cloudSnapshot: {
+      cutoff: "2026-09-09T00:00:00.000Z",
+      itemsByDomain: {
+        "reading-progress": [],
+        "speech-progress": [],
+        "chapter-state": [],
+        "bookmark": [
+          {
+            domain: "bookmark",
+            entityKey: bmId,
+            serverRevision: 3,
+            current: false, // tombstone!
+            updatedAt: "2026-09-09T00:00:00.000Z",
+          },
+        ],
+        "reading-history": [],
+        "user-setting": [],
+      },
+      history: [],
+      completeness: "complete",
+    },
+  });
+
+  assert.equal(planWithTombstone.actionsToEnqueue.length, 0);
+  assert.equal(planWithTombstone.localOnlyRecords.length, 1);
+  assert.match(planWithTombstone.localOnlyRecords[0].reason, /tombstone/i);
+
+  // 2. Local bookmark is pending in outbox
+  const planWithPending = buildAnonymousMergePlan("user-1", "ds-bm", { kind: "legacy" }, {
+    pendingMutations: [
+      {
+        formatVersion: 1,
+        mutationId: "mut-pending-1",
+        userId: "user-1",
+        deviceId: "dev-1",
+        domain: "bookmark",
+        entityKey: bmId,
+        operation: "upsert",
+        payload: {},
+        baseServerRevision: 1,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        status: "pending",
+        retryCount: 0,
+        nextRetryAt: null,
+      },
+    ],
+  });
+
+  assert.equal(planWithPending.actionsToEnqueue.length, 0);
+  assert.equal(planWithPending.localOnlyRecords.length, 1);
+  assert.match(planWithPending.localOnlyRecords[0].reason, /pending mutation or active conflict/i);
+});
+

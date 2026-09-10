@@ -97,5 +97,32 @@ test("Lease - another tab can acquire after expiration", async () => {
   const acq2 = await manager2.acquire();
   assert.strictEqual(acq2, true);
 
+  // A stale page must not release the successor's token.
+  const successorToken = manager2.getCurrentToken();
+  manager1.release();
+  assert.strictEqual(manager2.hasLease(), true);
+  assert.strictEqual(manager2.getCurrentToken(), successorToken);
   manager2.release();
 });
+
+for (const eventName of ["pagehide", "beforeunload"] as const) {
+  test(`Lease - releases on ${eventName} and can acquire again`, async (t) => {
+    localStorage.clear();
+    setStorageScope({ kind: "user", userId: "user_123" });
+    const previousWindow = global.window;
+    const events = new EventTarget();
+    global.window = events as unknown as Window & typeof globalThis;
+    const manager = new SyncLeaseManager("user_123", "tab-navigation");
+    t.after(() => { manager.release(); global.window = previousWindow; });
+    assert.strictEqual(await manager.acquire(), true);
+    const previousToken = manager.getCurrentToken();
+    events.dispatchEvent(new Event(eventName));
+    assert.strictEqual(manager.hasLease(), false);
+    assert.strictEqual(localStorage.getItem("novel-reader:user:user_123:sync-lease:v1"), null);
+    // Covers a restored page or a canceled navigation obtaining a new token.
+    assert.strictEqual(await manager.acquire(), true);
+    assert.notStrictEqual(manager.getCurrentToken(), previousToken);
+    events.dispatchEvent(new Event(eventName));
+    assert.strictEqual(manager.hasLease(), false);
+  });
+}

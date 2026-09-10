@@ -47,24 +47,6 @@ export function LibraryPage() {
     };
   }, []);
 
-  const allProgress = useMemo(() => {
-    // Initial mock progress to populate home page beautifully
-    const demoProgress: Record<string, ReadingProgressV2> = {
-      rain: {
-        bookId: "rain",
-        chapterNumber: 5,
-        progressPercent: 56,
-        updatedAt: "2026-08-17T16:18:00Z"
-      },
-      stars: {
-        bookId: "stars",
-        chapterNumber: 3,
-        progressPercent: 5,
-        updatedAt: "2026-08-16T11:00:00Z"
-      }
-    };
-    return { ...demoProgress, ...progress };
-  }, [progress]);
 
   // Find the most recently read book from history
   const primary = useMemo(() => {
@@ -74,8 +56,10 @@ export function LibraryPage() {
       const match = books.find(b => b.id === lastRead.bookId);
       if (match) return match;
     }
-    return books[0];
-  }, [books, history]);
+    return books
+      .filter(book => Boolean(progress[book.id]))
+      .sort((a, b) => progress[b.id].updatedAt.localeCompare(progress[a.id].updatedAt))[0];
+  }, [books, history, progress]);
 
   const visible = useMemo(() => {
     return books
@@ -86,7 +70,7 @@ export function LibraryPage() {
         if (filter === "all") return true;
         if (filter === "completed") return book.status === "completed";
         if (filter === "audio") return book.hasAudio;
-        if (filter === "reading") return Boolean(allProgress[book.id]);
+        if (filter === "reading") return Boolean(progress[book.id]);
         return true;
       })
       .sort((a, b) => {
@@ -106,11 +90,11 @@ export function LibraryPage() {
         if (bHist) return 1;
 
         // Fallback to progress updatedAt
-        const aTime = allProgress[a.id]?.updatedAt || "";
-        const bTime = allProgress[b.id]?.updatedAt || "";
+        const aTime = progress[a.id]?.updatedAt || "";
+        const bTime = progress[b.id]?.updatedAt || "";
         return bTime.localeCompare(aTime);
       });
-  }, [books, query, filter, sort, allProgress, history]);
+  }, [books, query, filter, sort, progress, history]);
 
   if (isLoading) return <main className="loading-page">Đang tải thư viện…</main>;
   if (error) {
@@ -182,7 +166,7 @@ export function LibraryPage() {
       </section>
 
       {primary && (
-        <ContinueSection book={primary} progress={allProgress[primary.id]} />
+        <ContinueSection book={primary} progress={progress[primary.id]} />
       )}
 
       <section className="library-section v2-library">

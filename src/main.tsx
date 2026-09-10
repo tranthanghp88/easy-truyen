@@ -7,7 +7,7 @@ import "./styles/production.css";
 
 import { sanitizeError } from "./components/ErrorBoundary";
 
-if (window.__E2E_MODE__ === true || import.meta.env.DEV) {
+if (import.meta.env.DEV) {
   void import("./testing/e2eSyncBridge").then(({ installE2eSyncBridge }) => installE2eSyncBridge());
 }
 

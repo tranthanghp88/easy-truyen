@@ -144,7 +144,7 @@ export function SyncProvider({ children, testTransport }: SyncProviderProps) {
 
       const transport =
         testTransport ??
-        (window.__E2E_MODE__ === true
+        (import.meta.env.DEV && window.__E2E_MODE__ === true
           ? window.__E2E_SYNC_TRANSPORT__
           : isSupabaseConfigured
           ? new SupabaseSyncTransport()

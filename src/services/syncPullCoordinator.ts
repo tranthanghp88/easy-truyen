@@ -12,7 +12,7 @@ import {
 import type { SyncLeaseManager } from "./syncLease";
 import type { SyncDomain, SyncPullCursor, SyncPullWindow, SyncTransport } from "./syncTypes";
 
-const REVISIONED_DOMAINS: SyncDomain[] = [
+export const REVISIONED_DOMAINS: SyncDomain[] = [
   "reading-progress",
   "speech-progress",
   "chapter-state",
@@ -20,9 +20,9 @@ const REVISIONED_DOMAINS: SyncDomain[] = [
   "user-setting",
 ];
 
-const PAGE_LIMIT = 100;
+export const PAGE_LIMIT = 100;
 
-function compareCursor(left: SyncPullCursor, right: SyncPullCursor): number {
+export function compareCursor(left: SyncPullCursor, right: SyncPullCursor): number {
   const timeDifference = Date.parse(left.updatedAt) - Date.parse(right.updatedAt);
   if (timeDifference !== 0) return timeDifference;
   return left.id.localeCompare(right.id);

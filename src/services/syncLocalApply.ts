@@ -1,6 +1,7 @@
 import { getStorageScope } from "./storageScope";
-import { saveDomainMetadata } from "./syncMetadata";
+import { getDomainMetadataMap } from "./syncMetadata";
 import { markSyncRecovery } from "./syncRecovery";
+import { writeRawVerified, type DurableWriter } from "./anonymousDataReceipts";
 
 export interface ApplyResult {
   applied: boolean;
@@ -141,8 +142,9 @@ export function applyValidatedServerCurrent(
   serverRevision: number | null,
   currentValue: unknown,
   mutationId?: string,
-  options?: { skipMetaDataSave?: boolean; forceApply?: boolean; deferNotification?: boolean }
+  options?: { skipMetaDataSave?: boolean; forceApply?: boolean; deferNotification?: boolean; writer?: DurableWriter }
 ): ApplyResult {
+  const write = options?.writer ?? writeRawVerified;
   const scope = getStorageScope();
   if (scope.kind !== "user" || scope.userId !== userId) {
     throw new Error("user-id-mismatch");
@@ -167,13 +169,13 @@ export function applyValidatedServerCurrent(
         });
         if (index !== -1) {
           list.splice(index, 1);
-          localStorage.setItem(localKey, JSON.stringify(list));
+          write(localKey, JSON.stringify(list));
         }
       } else if (localCurrentValue) {
         if (domain === "reading-progress") {
           const map = localRaw ? (JSON.parse(localRaw) as Record<string, unknown>) : {};
           map[entityKey] = localCurrentValue;
-          localStorage.setItem(localKey, JSON.stringify(map));
+          write(localKey, JSON.stringify(map));
         } else if (domain === "speech-progress") {
           const map = localRaw ? (JSON.parse(localRaw) as Record<string, Record<string, unknown>>) : {};
           const existing = map[entityKey] || {};
@@ -181,14 +183,14 @@ export function applyValidatedServerCurrent(
             ...existing,
             ...(localCurrentValue as Record<string, unknown>),
           };
-          localStorage.setItem(localKey, JSON.stringify(map));
+          write(localKey, JSON.stringify(map));
         } else if (domain === "chapter-state") {
           const [bookId] = entityKey.split(":");
           const map = localRaw ? (JSON.parse(localRaw) as Record<string, Record<number, unknown>>) : {};
           if (!map[bookId]) map[bookId] = {};
           const val = localCurrentValue as { chapterNumber: number };
           map[bookId][val.chapterNumber] = localCurrentValue;
-          localStorage.setItem(localKey, JSON.stringify(map));
+          write(localKey, JSON.stringify(map));
         } else if (domain === "bookmark") {
           const list = localRaw ? (JSON.parse(localRaw) as unknown[]) : [];
           const newVal = localCurrentValue as { id?: string; bookmarkId?: string; isDeleted?: boolean };
@@ -211,7 +213,7 @@ export function applyValidatedServerCurrent(
               list.push(canonical);
             }
           }
-          localStorage.setItem(localKey, JSON.stringify(list));
+          write(localKey, JSON.stringify(list));
         } else if (domain === "reading-history") {
           const list = localRaw ? (JSON.parse(localRaw) as unknown[]) : [];
           const newVal = localCurrentValue as { bookId: string; visitedAt: string };
@@ -230,26 +232,26 @@ export function applyValidatedServerCurrent(
             return Date.parse(hb.visitedAt) - Date.parse(ha.visitedAt);
           });
           if (list.length > 200) list.splice(200);
-          localStorage.setItem(localKey, JSON.stringify(list));
+          write(localKey, JSON.stringify(list));
         } else if (domain === "user-setting") {
           if (entityKey === "theme") {
             const val = localCurrentValue as { settingValue: string };
-            localStorage.setItem(localKey, JSON.stringify({ themeId: val.settingValue }));
+            write(localKey, JSON.stringify({ themeId: val.settingValue }));
           } else {
             const val = localCurrentValue as { settingKey: string; settingValue: unknown };
             const map = localRaw ? (JSON.parse(localRaw) as Record<string, unknown>) : {};
             map[val.settingKey] = val.settingValue;
-            localStorage.setItem(localKey, JSON.stringify(map));
+            write(localKey, JSON.stringify(map));
           }
         }
       }
     }
 
     if (!options?.skipMetaDataSave && domain !== "reading-history" && serverRevision !== null) {
-      saveDomainMetadata(userId, domain, entityKey, {
+      writeDomainMetadataVerified(userId, domain, entityKey, {
         serverRevision,
         ...(mutationId ? { lastMutationId: mutationId } : {}),
-      });
+      }, write);
     }
 
     if (!options?.deferNotification) {
@@ -271,4 +273,18 @@ export function applyValidatedServerCurrent(
     }
     throw err;
   }
+}
+
+export function writeDomainMetadataVerified(userId: string, domain: string, entityKey: string,
+  value: { serverRevision: number; lastMutationId?: string }, writer: DurableWriter = writeRawVerified): void {
+  const map = getDomainMetadataMap(userId);
+  const key = `${domain}:${entityKey}`;
+  const previous = map[key];
+  map[key] = {
+    ...previous,
+    ...value,
+    lastMutationId: value.lastMutationId ?? previous?.lastMutationId ?? null,
+    updatedAt: new Date().toISOString(),
+  };
+  writer(`novel-reader:user:${userId}:sync-metadata:v1`, JSON.stringify(map));
 }

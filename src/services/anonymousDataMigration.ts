@@ -8,16 +8,24 @@ import {
   type StorageDomain,
   type StorageScope,
   getActiveLocalDatasetId,
-  setActiveLocalDatasetId,
+  setStorageScope,
   notifyStorageScopeSelectionChanged,
 } from "./storageScope";
 import { isValidUuid, validateMutation } from "./syncValidators";
 import { generateUuid, getOrInitializeDeviceId } from "./syncDevice";
 import { getAuthGeneration } from "./syncTab";
-import { createVerifiedDatasetBackup } from "./anonymousDataBackup";
+import { createVerifiedDatasetBackup, buildBackupKey, validateBackupEnvelope, consolidateSourceEntries } from "./anonymousDataBackup";
+import { beginDurableWrites, recoverDurableWrites, writeRawVerified, canonicalJson, registerMigrationLedger,
+  getMigrationLedger, getReceipt, getReceiptOutcome, assertReceiptIntent } from "./anonymousDataReceipts";
+import { acquireWriteLock } from "./syncWriteLock";
+import { fetchCloudDatasetSnapshot, resolveCatalogChapters } from "./anonymousDataSnapshot";
+import { syncOutbox, getAllMutationsForUser } from "./syncOutbox";
+import { listConflicts } from "./syncConflictStore";
+import { buildUnresolvedKey, getUnresolvedRecords } from "./syncUnresolved";
+import type { UnresolvedRecord } from "./syncDomainTypes";
 import { buildAnonymousMergePlan } from "./anonymousDataMerge";
 import { commitMigrationBatch } from "./syncTransaction";
-import { getAllMutationsForUser, notifyOutboxChanged } from "./syncOutbox";
+import { notifyOutboxChanged } from "./syncOutbox";
 
 export type RecordDispositionStatus =
   | "compatible"
@@ -33,12 +41,22 @@ export interface RecordDisposition {
 }
 
 export interface AnonymousDatasetInspection {
+  sourceScope: StorageScope;
   datasetId: string;
+  userId?: string;
   hasData: boolean;
-  datasetSource: "legacy" | "anonymous" | "both" | "none";
-  recordCounts: Record<string, number>;
+  datasetSource: "legacy" | "anonymous" | "local" | "both" | "none";
+  recordCounts: {
+    readingProgress: number;
+    speechProgress: number;
+    bookmarks: number;
+    history: number;
+    settings: number;
+    chapterStates: number;
+  };
   dispositions: RecordDisposition[];
   rawByteCount: number;
+  rawSnapshots: Record<string, string | null>;
 }
 
 export type MigrationStatus =
@@ -69,6 +87,9 @@ export interface MigrationManifest {
   enqueuedMutationIds: string[];
   intents?: SyncMutation[];
   sourceSnapshots?: SourceKeySnapshot[];
+  sourceScope?: StorageScope;
+  handoffComplete?: boolean;
+  unresolvedIntents?: UnresolvedRecord[];
   backupReference?: string;
   createdAt: string;
   updatedAt: string;
@@ -103,36 +124,10 @@ export function clearDeferredDatasetMarker(userId: string, datasetId: string): v
   localStorage.removeItem(buildDeferredDatasetKey(userId, datasetId));
 }
 
-export function inspectAnonymousDataset(): AnonymousDatasetInspection {
-  const legacyKey = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.reading);
-  const anonKey = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.reading);
-
-  const legacyV1Key = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.readingV1);
-  const anonV1Key = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.readingV1);
-
-  const legacySpeech = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.speech);
-  const anonSpeech = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.speech);
-
-  const legacyBookmarks = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.bookmarks);
-  const anonBookmarks = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.bookmarks);
-
-  const legacyHistory = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.history);
-  const anonHistory = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.history);
-
-  const legacySettings = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.settings);
-  const anonSettings = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.settings);
-
-  const legacyTheme = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.theme);
-  const anonTheme = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.theme);
-
-  const legacyChapters = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.chapterStates);
-  const anonChapters = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.chapterStates);
-
-  let hasLegacy = false;
-  let hasAnon = false;
-  let totalBytes = 0;
-  const dispositions: RecordDisposition[] = [];
-
+export function inspectStorageDataset(
+  scope: StorageScope = { kind: "anonymous" },
+  targetUserId?: string
+): AnonymousDatasetInspection {
   const counts = {
     readingProgress: 0,
     speechProgress: 0,
@@ -141,12 +136,168 @@ export function inspectAnonymousDataset(): AnonymousDatasetInspection {
     settings: 0,
     chapterStates: 0,
   };
+  const dispositions: RecordDisposition[] = [];
+  const rawSnapshots: Record<string, string | null> = {};
+  let totalBytes = 0;
+
+  if (scope.kind === "local") {
+    const userId = scope.userId;
+    const datasetId = scope.datasetId;
+
+    for (const domain of USER_DATA_DOMAINS) {
+      const key = buildLocalScopedKey(userId, datasetId, domain);
+      const raw = localStorage.getItem(key);
+      rawSnapshots[key] = raw;
+      if (raw !== null) {
+        totalBytes += raw.length;
+        if (domain === STORAGE_DOMAINS.reading || domain === STORAGE_DOMAINS.readingV1) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (typeof parsed === "object" && parsed !== null) {
+              for (const [bookId, val] of Object.entries(parsed)) {
+                counts.readingProgress += 1;
+                dispositions.push({
+                  domain: "reading-progress",
+                  entityKey: bookId,
+                  status: typeof val === "object" && val !== null ? "compatible" : "corrupt",
+                });
+              }
+            }
+          } catch {
+            dispositions.push({ domain: "reading-progress", entityKey: "raw", status: "corrupt" });
+          }
+        } else if (domain === STORAGE_DOMAINS.speech) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (typeof parsed === "object" && parsed !== null) {
+              for (const bookId of Object.keys(parsed)) {
+                counts.speechProgress += 1;
+                dispositions.push({
+                  domain: "speech-progress",
+                  entityKey: bookId,
+                  status: "local-only",
+                  reason: "Device-specific speech settings",
+                });
+              }
+            }
+          } catch {
+            dispositions.push({ domain: "speech-progress", entityKey: "raw", status: "corrupt" });
+          }
+        } else if (domain === STORAGE_DOMAINS.bookmarks) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              for (const item of parsed) {
+                counts.bookmarks += 1;
+                const bId = item?.id || item?.bookmarkId;
+                const isUuid = typeof bId === "string" && isValidUuid(bId);
+                dispositions.push({
+                  domain: "bookmark",
+                  entityKey: String(bId || "unknown"),
+                  status: isUuid ? "compatible" : "local-only",
+                  reason: isUuid ? undefined : "Bookmark ID is not valid UUID v4",
+                });
+              }
+            }
+          } catch {
+            dispositions.push({ domain: "bookmark", entityKey: "raw", status: "corrupt" });
+          }
+        } else if (domain === STORAGE_DOMAINS.history) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              for (const item of parsed) {
+                counts.history += 1;
+                dispositions.push({
+                  domain: "reading-history",
+                  entityKey: String(item?.bookId || "unknown"),
+                  status: item?.bookId ? "compatible" : "corrupt",
+                });
+              }
+            }
+          } catch {
+            dispositions.push({ domain: "reading-history", entityKey: "raw", status: "corrupt" });
+          }
+        } else if (domain === STORAGE_DOMAINS.settings || domain === STORAGE_DOMAINS.theme) {
+          counts.settings += 1;
+          dispositions.push({ domain: "user-setting", entityKey: key, status: "compatible" });
+        } else if (domain === STORAGE_DOMAINS.chapterStates) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (typeof parsed === "object" && parsed !== null) {
+              for (const [bId, chMap] of Object.entries(parsed)) {
+                if (typeof chMap === "object" && chMap !== null) {
+                  for (const chNum of Object.keys(chMap)) {
+                    counts.chapterStates += 1;
+                    dispositions.push({
+                      domain: "chapter-state",
+                      entityKey: `${bId}:${chNum}`,
+                      status: "compatible",
+                    });
+                  }
+                }
+              }
+            }
+          } catch {
+            dispositions.push({ domain: "chapter-state", entityKey: "raw", status: "corrupt" });
+          }
+        }
+      }
+    }
+
+    const userActivityCount =
+      counts.readingProgress +
+      counts.speechProgress +
+      counts.bookmarks +
+      counts.history +
+      counts.chapterStates;
+    const hasData = userActivityCount > 0;
+
+    return {
+      sourceScope: scope,
+      datasetId,
+      userId,
+      hasData,
+      datasetSource: "local",
+      recordCounts: counts,
+      dispositions,
+      rawByteCount: totalBytes,
+      rawSnapshots,
+    };
+  }
+
+  // Anonymous / legacy inspection
+  const legacyKey = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.reading);
+  const anonKey = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.reading);
+  const legacyV1Key = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.readingV1);
+  const anonV1Key = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.readingV1);
+  const legacySpeech = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.speech);
+  const anonSpeech = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.speech);
+  const legacyBookmarks = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.bookmarks);
+  const anonBookmarks = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.bookmarks);
+  const legacyHistory = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.history);
+  const anonHistory = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.history);
+  const legacySettings = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.settings);
+  const anonSettings = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.settings);
+  const legacyTheme = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.theme);
+  const anonTheme = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.theme);
+  const legacyChapters = buildScopedKey({ kind: "legacy" }, STORAGE_DOMAINS.chapterStates);
+  const anonChapters = buildScopedKey({ kind: "anonymous" }, STORAGE_DOMAINS.chapterStates);
+
+  for (const domain of USER_DATA_DOMAINS) {
+    const aKey = buildScopedKey({ kind: "anonymous" }, domain);
+    const lKey = buildScopedKey({ kind: "legacy" }, domain);
+    rawSnapshots[aKey] = localStorage.getItem(aKey);
+    rawSnapshots[lKey] = localStorage.getItem(lKey);
+  }
+
+  let hasLegacy = false;
+  let hasAnon = false;
 
   // Inspect reading progress
   for (const [key, isLegacy] of [[anonKey, false], [legacyKey, true], [anonV1Key, false], [legacyV1Key, true]] as [string, boolean][]) {
     const raw = localStorage.getItem(key);
     if (raw) {
-      // If legacy and anon keys contain identical content (copied), do not double-count
       if (isLegacy && localStorage.getItem(anonKey) === raw) {
         hasLegacy = true;
         continue;
@@ -318,16 +469,30 @@ export function inspectAnonymousDataset(): AnonymousDatasetInspection {
   else if (hasLegacy) datasetSource = "legacy";
   else if (hasAnon) datasetSource = "anonymous";
 
-  // Persistent datasetId using UUID (R1 requirement 1)
   let datasetId = "ds-empty";
   if (hasData) {
-    const prov = readProvenance();
-    if (prov?.datasetId) {
+    let prov: AnonymousProvenance | null = null;
+    let provCorrupt = false;
+    try {
+      prov = readProvenance();
+    } catch {
+      provCorrupt = true;
+    }
+    if (provCorrupt) {
+      datasetId = "ds-corrupt";
+    } else if (prov?.datasetId) {
       datasetId = prov.datasetId;
     } else {
       const storedId = localStorage.getItem("novel-reader:dataset-id");
       if (storedId && isValidDatasetId(storedId)) {
         datasetId = storedId;
+        try {
+          writeProvenance({
+            version: 1,
+            datasetId: storedId,
+            claimedAt: new Date().toISOString(),
+          });
+        } catch { /* ignore */ }
       } else {
         datasetId = `ds-${generateUuid()}`;
         try {
@@ -338,13 +503,20 @@ export function inspectAnonymousDataset(): AnonymousDatasetInspection {
   }
 
   return {
+    sourceScope: { kind: "anonymous" },
     datasetId,
+    userId: targetUserId,
     hasData,
     datasetSource,
     recordCounts: counts,
     dispositions,
     rawByteCount: totalBytes,
+    rawSnapshots,
   };
+}
+
+export function inspectAnonymousDataset(): AnonymousDatasetInspection {
+  return inspectStorageDataset({ kind: "anonymous" });
 }
 
 export function validateMigrationManifest(raw: unknown): MigrationManifest {
@@ -374,6 +546,27 @@ export function validateMigrationManifest(raw: unknown): MigrationManifest {
     }
   }
 
+  if (m.sourceScope !== undefined) {
+    const scope = m.sourceScope;
+    if (!["local", "legacy", "anonymous"].includes(scope.kind) ||
+        (scope.kind === "local" && (scope.userId !== m.userId || scope.datasetId !== m.datasetId))) {
+      throw new Error("Invalid migration source scope");
+    }
+  }
+  if (m.sourceSnapshots !== undefined) {
+    const scopes: StorageScope[] = m.sourceScope ? (m.sourceScope.kind === "anonymous" ? [m.sourceScope, { kind: "legacy" }] : [m.sourceScope]) : [
+      { kind: "anonymous" }, { kind: "legacy" }, { kind: "local", userId: m.userId!, datasetId: m.datasetId! },
+    ];
+    const allowed = new Set(scopes.flatMap((scope) => USER_DATA_DOMAINS.map((domain) => buildScopedKey(scope, domain))));
+    if (!Array.isArray(m.sourceSnapshots) || new Set(m.sourceSnapshots.map((item) => item?.key)).size !== m.sourceSnapshots.length ||
+        m.sourceSnapshots.some((item) => !item || !allowed.has(item.key) ||
+          (item.expectedValue !== null && typeof item.expectedValue !== "string"))) {
+      throw new Error("Invalid migration source snapshot allowlist");
+    }
+  }
+  if (m.handoffComplete !== undefined && typeof m.handoffComplete !== "boolean") throw new Error("Invalid handoff status");
+  if (m.unresolvedIntents !== undefined && (!Array.isArray(m.unresolvedIntents) || m.unresolvedIntents.some((r) =>
+      r.datasetId !== m.datasetId || r.operationId !== m.operationId || !isValidUuid(r.id) || !r.mutationId || !isValidUuid(r.mutationId)))) throw new Error("Invalid unresolved intent ownership");
   return m as MigrationManifest;
 }
 
@@ -404,11 +597,38 @@ export function getMigrationEligibility(userId: string): {
   pendingManifest: MigrationManifest | null;
   deferredDatasetId: string | null;
 } {
-  const inspection = inspectAnonymousDataset();
+  const activeLocalId = getActiveLocalDatasetId(userId);
+  const inspection = activeLocalId
+    ? inspectStorageDataset({ kind: "local", userId, datasetId: activeLocalId }, userId)
+    : inspectStorageDataset({ kind: "anonymous" }, userId);
 
   // Check ownership (R1 requirement 5)
-  const provenance = readProvenance();
-  if (provenance?.claimedByUserId && provenance.claimedByUserId !== userId) {
+  let provenance: AnonymousProvenance | null = null;
+  try {
+    provenance = readProvenance();
+  } catch {
+    return {
+      eligible: false,
+      inspection,
+      pendingManifest: {
+        version: 1,
+        operationId: `corrupt-${Date.now()}`,
+        datasetId: inspection.datasetId,
+        userId,
+        sourceChecksum: "corrupt",
+        sourceVersion: 1,
+        consent: "keep-local",
+        status: "recovery",
+        recordDispositions: inspection.dispositions,
+        enqueuedMutationIds: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      deferredDatasetId: null,
+    };
+  }
+
+  if (provenance?.claimedByUserId && provenance.claimedByUserId !== userId && !activeLocalId) {
     return {
       eligible: false,
       inspection,
@@ -459,19 +679,21 @@ export function getMigrationEligibility(userId: string): {
   }
 
   // Check if user has deferred datasets
-  let deferredDatasetId: string | null = null;
-  const defKey = buildDeferredDatasetKey(userId, inspection.datasetId);
-  const defRaw = localStorage.getItem(defKey);
-  if (defRaw) {
-    try {
-      const parsed = JSON.parse(defRaw);
-      if (parsed?.datasetId) deferredDatasetId = parsed.datasetId;
-    } catch {
-      /* ignore */
+  let deferredDatasetId: string | null = activeLocalId || null;
+  if (!deferredDatasetId) {
+    const defKey = buildDeferredDatasetKey(userId, inspection.datasetId);
+    const defRaw = localStorage.getItem(defKey);
+    if (defRaw) {
+      try {
+        const parsed = JSON.parse(defRaw);
+        if (parsed?.datasetId) deferredDatasetId = parsed.datasetId;
+      } catch {
+        /* ignore */
+      }
     }
   }
 
-  if (pendingManifest && pendingManifest.status !== "deferred") {
+  if (pendingManifest && pendingManifest.status !== "deferred" && !activeLocalId) {
     deferredDatasetId = null;
   }
 
@@ -495,13 +717,13 @@ export function readProvenance(): AnonymousProvenance | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
-    if (parsed && parsed.version === 1 && typeof parsed.datasetId === "string") {
+    if (parsed && parsed.version === 1 && typeof parsed.datasetId === "string" && isValidDatasetId(parsed.datasetId)) {
       return parsed as AnonymousProvenance;
     }
   } catch {
     /* ignore */
   }
-  return null;
+  throw new Error("Corrupt anonymous provenance format; recovery mode required");
 }
 
 export function writeProvenance(prov: AnonymousProvenance): void {
@@ -516,6 +738,19 @@ export interface SourceKeySnapshot {
 }
 
 export function getSourceKeySnapshots(sourceScope: StorageScope): SourceKeySnapshot[] {
+  if (sourceScope.kind === "anonymous") {
+    const snapshots: SourceKeySnapshot[] = [];
+    for (const domain of USER_DATA_DOMAINS) {
+      const anonKey = buildScopedKey({ kind: "anonymous" }, domain);
+      const legacyKey = buildScopedKey({ kind: "legacy" }, domain);
+      snapshots.push({ key: anonKey, expectedValue: localStorage.getItem(anonKey) });
+      const legVal = localStorage.getItem(legacyKey);
+      if (legVal !== null) {
+        snapshots.push({ key: legacyKey, expectedValue: legVal });
+      }
+    }
+    return snapshots;
+  }
   return USER_DATA_DOMAINS.map((domain) => {
     const key = buildScopedKey(sourceScope, domain);
     return { key, expectedValue: localStorage.getItem(key) };
@@ -548,370 +783,265 @@ export function clearAnonymousStorage(): void {
   finalizeSourceKeys(snapshots);
 }
 
+export interface MigrationExecutionOptions {
+  tabId?: string;
+  transport?: import("./syncTypes").SyncTransport;
+  signal?: AbortSignal;
+}
+
 export async function executeAnonymousDataMigration(
   userId: string,
   datasetId: string,
   consent: MigrationConsent,
-  tabId: string = "tab-migration"
+  tabIdOrOptions: string | MigrationExecutionOptions = "tab-migration"
 ): Promise<MigrationManifest> {
   if (!isValidUserId(userId)) throw new Error("Invalid storage user id");
   if (!isValidDatasetId(datasetId)) throw new Error("Invalid dataset id");
+  const options: MigrationExecutionOptions = typeof tabIdOrOptions === "string"
+    ? { tabId: tabIdOrOptions }
+    : tabIdOrOptions;
   const generation = getAuthGeneration();
   if (typeof navigator === "undefined" || !navigator.locks) {
     throw new Error("Migration requires an exclusive browser lock; source data was preserved");
   }
   return navigator.locks.request("novel-reader:anonymous-migration", async () => {
     if (getAuthGeneration() !== generation) throw new Error("Account changed while waiting for migration lock");
-    return executeMigrationUnderLock(userId, datasetId, consent, tabId);
+    recoverDurableWrites(undefined, true);
+    return executeMigrationUnderLock(userId, datasetId, consent, options);
   });
 }
 
-async function executeMigrationUnderLock(
-  userId: string,
-  datasetId: string,
-  consent: MigrationConsent,
-  tabId: string = "tab-migration"
-): Promise<MigrationManifest> {
-  if (!isValidUserId(userId)) throw new Error("Invalid storage user id");
-  if (!isValidDatasetId(datasetId)) throw new Error("Invalid dataset id");
-  const initialAuthGen = getAuthGeneration();
-
-  // Ownership Service Boundary Check (R1 requirement 5)
-  const prov = readProvenance();
-  if (prov?.claimedByUserId && prov.claimedByUserId !== userId && getActiveLocalDatasetId(userId) !== datasetId) {
-    throw new Error(`Dataset ${datasetId} is already claimed by user ${prov.claimedByUserId}`);
+async function executeMigrationUnderLock(userId: string, datasetId: string, consent: MigrationConsent,
+  options: MigrationExecutionOptions = {}): Promise<MigrationManifest> {
+  const tabId = options.tabId ?? "tab-migration";
+  const generation = getAuthGeneration();
+  const boundary = () => {
+    if (options.signal?.aborted || generation !== getAuthGeneration()) throw new Error("Account changed or migration aborted");
+  };
+  boundary();
+  await acquireWriteLock(userId, tabId, () => recoverDurableWrites(userId));
+  boundary();
+  const key = buildManifestKey(userId, datasetId);
+  const raw = localStorage.getItem(key);
+  let previous: MigrationManifest | null = null;
+  if (raw !== null) {
+    try { previous = validateMigrationManifest(JSON.parse(raw)); }
+    catch { throw new Error("Corrupt migration manifest: recovery mode required"); }
+    if (previous.userId !== userId || previous.datasetId !== datasetId) throw new Error("Migration manifest ownership mismatch");
+    if (previous.status === "completed" && previous.consent === consent) return previous;
+    if (["needs-attention", "recovery"].includes(previous.status)) throw new Error("Migration requires recovery; original preserved");
+    if (previous.status !== "completed" && previous.consent !== consent) throw new Error("An unfinished migration must be recovered before changing its consent");
   }
-
-  const inspection = inspectAnonymousDataset();
-  if (datasetId === "ds-empty" || (!inspection.hasData && getActiveLocalDatasetId(userId) !== datasetId)) {
-    throw new Error("Không có dữ liệu khách để chuyển đổi. Vui lòng đóng hộp thoại và thử lại sau khi có dữ liệu đọc.");
+  const resuming = previous !== null && previous.status !== "completed";
+  const localId = getActiveLocalDatasetId(userId);
+  let manifest: MigrationManifest;
+  if (resuming && previous) {
+    if (consent === "merge" && !previous.intents && previous.enqueuedMutationIds.length > 0) throw new Error("In-flight migration missing intent ledger; original preserved");
+    if (!previous.sourceScope || !previous.sourceSnapshots || !previous.backupReference) throw new Error("In-flight migration missing source proof; original preserved");
+    manifest = previous;
+  } else {
+    const sourceScope: StorageScope = localId === datasetId ? { kind: "local", userId, datasetId } : { kind: "anonymous" };
+    for (let i = 0; i < localStorage.length; i++) {
+      const candidate = localStorage.key(i);
+      if (candidate?.startsWith(MANIFEST_PREFIX) && candidate.endsWith(`:${datasetId}`) && candidate !== key) {
+        const owner = candidate.slice(MANIFEST_PREFIX.length, -(`:${datasetId}`).length);
+        throw new Error(`Dataset ${datasetId} is already claimed by user ${owner}`);
+      }
+    }
+    const inspection = inspectStorageDataset(sourceScope, userId);
+    const provenance = readProvenance();
+    if (sourceScope.kind !== "local" && provenance?.claimedByUserId && provenance.claimedByUserId !== userId) throw new Error(`Dataset ${datasetId} is already claimed by user ${provenance.claimedByUserId}`);
+    if (!inspection.hasData || datasetId === "ds-empty") throw new Error("Không có dữ liệu khách để chuyển đổi.");
+    if (inspection.datasetId !== datasetId) throw new Error("Dataset ID mismatch with current source dataset");
+    if (consent === "merge" && !options.transport) throw new Error("Cloud snapshot transport is required before Merge");
+    const snapshots = getSourceKeySnapshots(sourceScope);
+    const backup = createVerifiedDatasetBackup(userId, datasetId, sourceScope, snapshots);
+    const now = new Date().toISOString();
+    manifest = { version: 1, operationId: `op-${generateUuid()}`, datasetId, userId, sourceChecksum: backup.checksum,
+      sourceVersion: 1, sourceScope, sourceSnapshots: snapshots, backupReference: backup.backupId,
+      consent, status: "preparing", recordDispositions: inspection.dispositions,
+      enqueuedMutationIds: [], createdAt: now, updatedAt: now };
+    writeRawVerified(key, JSON.stringify(manifest));
   }
-  const targetDatasetId = getActiveLocalDatasetId(userId) || prov?.datasetId || inspection.datasetId;
-  if (datasetId !== targetDatasetId) {
-    throw new Error("Dataset ID mismatch with current source dataset");
-  }
-
-  // Pre-check manifest state BEFORE creating backup or mutating storage
-  const manifestKey = buildManifestKey(userId, datasetId);
-  const existingRaw = localStorage.getItem(manifestKey);
-  let existingManifest: MigrationManifest | null = null;
-  if (existingRaw) {
-    try {
-      existingManifest = validateMigrationManifest(JSON.parse(existingRaw));
-    } catch {
-      // Corrupt manifest: preserve raw manifest and throw recovery error without overwriting
-      throw new Error("Corrupt migration manifest: recovery mode required");
-    }
-  }
-
-  if (existingManifest) {
-    if (existingManifest.userId !== userId || existingManifest.datasetId !== datasetId) {
-      throw new Error("Migration manifest ownership mismatch");
-    }
-    if (existingManifest.status !== "completed" && existingManifest.consent !== consent) {
-      throw new Error("An unfinished migration must be recovered before changing its consent");
-    }
-    if (consent === "merge" && existingManifest.status !== "completed" && !Array.isArray(existingManifest.intents)) {
-      throw new Error("In-flight migration missing intent ledger; original manifest preserved for recovery");
-    }
-    if (existingManifest.status === "completed" && existingManifest.consent === consent) {
-      return existingManifest;
-    }
-    if (existingManifest.status === "needs-attention" || existingManifest.status === "recovery") {
-      throw new Error(`Migration manifest is in ${existingManifest.status} state`);
-    }
-  }
-
-  // Determine source scope (legacy, anonymous, or owned-local if previously deferred)
-  const isLocalSource =
-    getActiveLocalDatasetId(userId) === datasetId || existingManifest?.consent === "keep-local";
-
-  const sourceScope: StorageScope = isLocalSource
-    ? { kind: "local", userId, datasetId }
-    : inspection.datasetSource === "anonymous" || inspection.datasetSource === "both"
-    ? { kind: "anonymous" }
-    : { kind: "legacy" };
-
-  const sourceSnapshots = getSourceKeySnapshots(sourceScope);
-
-  // Resume or create backup reference
-  let backupReference = existingManifest?.backupReference;
-  if (!backupReference || existingManifest?.status === "completed") {
-    const backup = createVerifiedDatasetBackup(userId, datasetId, sourceScope);
-    backupReference = backup.backupId;
-  }
-
-  const isResumingInFlight =
-    Boolean(
-      existingManifest &&
-      existingManifest.consent === consent &&
-      ["awaiting-choice", "preparing", "importing", "pending-sync", "deferred"].includes(existingManifest.status)
-    );
-
-  const operationId = isResumingInFlight && existingManifest
-    ? existingManifest.operationId
-    : `op-${Date.now()}-${generateUuid().slice(0, 8)}`;
-  const now = new Date().toISOString();
-
-  const manifest: MigrationManifest = {
-    version: 1,
-    operationId,
-    datasetId,
-    userId,
-    sourceChecksum: existingManifest?.sourceChecksum || backupReference,
-    sourceVersion: 1,
-    consent,
-    status: "preparing",
-    recordDispositions: inspection.dispositions,
-    enqueuedMutationIds: isResumingInFlight && existingManifest ? existingManifest.enqueuedMutationIds : [],
-    ...(isResumingInFlight && existingManifest?.intents ? { intents: existingManifest.intents } : {}),
-    sourceSnapshots: isResumingInFlight && existingManifest?.sourceSnapshots ? existingManifest.sourceSnapshots : sourceSnapshots,
-    backupReference,
-    createdAt: isResumingInFlight && existingManifest ? existingManifest.createdAt : now,
-    updatedAt: now,
+  const backupRaw = localStorage.getItem(buildBackupKey(userId, manifest.backupReference!));
+  if (!backupRaw) throw new Error("Migration verified backup is missing");
+  const backup = validateBackupEnvelope(JSON.parse(backupRaw), userId);
+  if (backup.datasetId !== datasetId || backup.backupId !== manifest.backupReference || backup.checksum !== manifest.sourceChecksum) throw new Error("Migration source checksum or backup binding mismatch; preserved");
+  const sources = manifest.sourceSnapshots!;
+  const frozenSources = Object.fromEntries(sources.filter((item) => item.expectedValue !== null).map((item) => [item.key, item.expectedValue]));
+  if (!backup.sourceEntries || canonicalJson(backup.sourceEntries) !== canonicalJson(frozenSources)) throw new Error("Legacy migration lacks complete source backup proof; preserved");
+  const entries = consolidateSourceEntries(sources);
+  const sourceUnchanged = () => {
+    boundary();
+    if (sources.some((item) => localStorage.getItem(item.key) !== item.expectedValue)) throw new Error("Source changed during migration; source cleanup cancelled");
   };
 
-  const assertBoundary = () => {
-    if (getAuthGeneration() !== initialAuthGen) throw new Error("Auth generation changed during migration execution");
-    const owner = readProvenance();
-    if (owner?.claimedByUserId && owner.claimedByUserId !== userId && !isLocalSource) {
-      throw new Error("Dataset ownership changed during migration");
-    }
-  };
-  assertBoundary();
-  const serializedManifest = JSON.stringify(manifest);
-  localStorage.setItem(manifestKey, serializedManifest);
-  if (localStorage.getItem(manifestKey) !== serializedManifest) {
-    throw new Error("Manifest write verification failed");
-  }
-
-  if (consent === "keep-local") {
-    // Keep local temporarily: copy anonymous/legacy source keys to local scope with read-back verification
-    manifest.status = "deferred";
-    manifest.updatedAt = new Date().toISOString();
-    localStorage.setItem(manifestKey, JSON.stringify(manifest));
-
-    const localScope: StorageScope = { kind: "local", userId, datasetId };
-    for (const domain of USER_DATA_DOMAINS) {
-      const srcKey = buildScopedKey(sourceScope, domain);
-      const val = localStorage.getItem(srcKey);
-      if (val !== null) {
-        const destKey = buildScopedKey(localScope, domain);
-        localStorage.setItem(destKey, val);
-        if (localStorage.getItem(destKey) !== val) {
-          throw new Error(`Keep local copy verification failed for ${destKey}`);
+  if (consent === "merge" && !manifest.intents) {
+    if (!options.transport) throw new Error("Cloud snapshot transport is required before Merge");
+    const cloudSnapshot = await fetchCloudDatasetSnapshot(userId, options.transport, options.signal);
+    boundary();
+    const candidates: Array<{ bookId: string; chapterNumber: number }> = [];
+    for (const [domain, value] of Object.entries(entries)) {
+      try {
+        const parsed = JSON.parse(value);
+        if (domain === STORAGE_DOMAINS.chapterStates) {
+          for (const [bookId, chapters] of Object.entries(parsed)) for (const chapter of Object.keys(chapters as object)) candidates.push({ bookId, chapterNumber: Number(chapter) });
+        } else if (([STORAGE_DOMAINS.reading, STORAGE_DOMAINS.speech, STORAGE_DOMAINS.history, STORAGE_DOMAINS.bookmarks] as string[]).includes(domain)) {
+          for (const [id, item] of Object.entries(parsed)) {
+            const row = item as Record<string, unknown>;
+            if (row && typeof row.chapterNumber === "number") candidates.push({ bookId: typeof row.bookId === "string" ? row.bookId : id, chapterNumber: row.chapterNumber });
+          }
         }
-      }
+      } catch { /* planner retains malformed source records locally */ }
     }
-
-    // Write deferred dataset marker & active-local pointer ONLY AFTER copy succeeds
-    const defKey = buildDeferredDatasetKey(userId, datasetId);
-    localStorage.setItem(defKey, JSON.stringify({ userId, datasetId, deferredAt: new Date().toISOString() }));
-    setActiveLocalDatasetId(userId, datasetId);
-
-    writeProvenance({
-      version: 1,
-      claimedByUserId: userId,
-      datasetId,
-      claimedAt: new Date().toISOString(),
+    const resolvedChapters = await resolveCatalogChapters(candidates);
+    sourceUnchanged();
+    const plan = buildAnonymousMergePlan(userId, datasetId, manifest.sourceScope!, {
+      sourceSnapshots: entries, targetSnapshot: {}, cloudSnapshot,
+      pendingMutations: getAllMutationsForUser(userId), conflicts: listConflicts(userId), resolvedChapters,
     });
-
-    // The owned-local source is already the destination; never delete it on retry.
-    if (!isLocalSource) finalizeSourceKeys(sourceSnapshots);
-    manifest.status = "completed";
-    manifest.updatedAt = new Date().toISOString();
-    localStorage.setItem(manifestKey, JSON.stringify(manifest));
-    return manifest;
-  }
-
-  // Merge or Use Cloud
-  manifest.status = "importing";
-  manifest.updatedAt = new Date().toISOString();
-  localStorage.setItem(manifestKey, JSON.stringify(manifest));
-
-  if (consent === "merge") {
-    const sourceSnapshotMap: Record<string, string> = {};
-    for (const snap of manifest.sourceSnapshots ?? sourceSnapshots) {
-      if (snap.expectedValue !== null) {
-        const domainMatch = USER_DATA_DOMAINS.find((d) => snap.key.endsWith(`:${d}`) || snap.key.endsWith(d));
-        if (domainMatch) sourceSnapshotMap[domainMatch] = snap.expectedValue;
-      }
-    }
-
-    const targetSnapshotMap: Record<string, string> = {};
-    for (const domain of USER_DATA_DOMAINS) {
-      const userKey = buildScopedKey({ kind: "user", userId }, domain);
-      const val = localStorage.getItem(userKey);
-      if (val !== null) targetSnapshotMap[domain] = val;
-    }
-
-    const plan = buildAnonymousMergePlan(userId, datasetId, sourceScope, {
-      sourceSnapshots: sourceSnapshotMap,
-      targetSnapshot: targetSnapshotMap,
-    });
-
-    // Requirement B: Strict Intent Ledger Preservation on Resume
-    const deviceId = getOrInitializeDeviceId();
-    const existingMutationIds = new Set(existingManifest?.enqueuedMutationIds || []);
-
-    let mutationsToEnqueue: SyncMutation[] = [];
-    if (isResumingInFlight) {
-      if (!existingManifest?.intents || !Array.isArray(existingManifest.intents)) {
-        throw new Error("In-flight migration manifest missing intent ledger: recovery mode required");
-      }
-      for (const mut of existingManifest.intents) {
-        const validation = validateMutation(mut, userId);
-        if (!validation.isValid) {
-          throw new Error(`In-flight migration intent ledger corrupt: ${validation.reason}`);
-        }
-      }
-      mutationsToEnqueue = existingManifest.intents;
-      manifest.intents = existingManifest.intents;
-    } else {
-      mutationsToEnqueue = plan.actionsToEnqueue.map((act) => ({
-        formatVersion: 1 as const,
-        mutationId: generateUuid(),
-        userId,
-        deviceId,
-        domain: act.domain,
-        entityKey: act.entityKey,
-        operation: act.operation,
-        payload: act.payload,
-        baseServerRevision: act.baseServerRevision,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        status: "pending" as const,
-        retryCount: 0,
-        nextRetryAt: null,
-      }));
-      manifest.intents = mutationsToEnqueue;
-      manifest.updatedAt = new Date().toISOString();
-      
-      const serialized = JSON.stringify(manifest);
-      localStorage.setItem(manifestKey, serialized);
-      if (localStorage.getItem(manifestKey) !== serialized) {
-        throw new Error("Manifest write verification failed");
-      }
-    }
-
-    // Persist unresolved records with operationId (Requirement D3)
-    if (plan.unresolvedRecords.length > 0) {
-      const { addUnresolvedRecord } = await import("./syncUnresolved");
-      for (const unres of plan.unresolvedRecords) {
-        assertBoundary();
-        await addUnresolvedRecord(userId, tabId, {
-          operationId,
-          domain: unres.domain as import("./syncTypes").SyncDomain,
-          bookId: unres.bookId,
-          chapterNumber: unres.chapterNumber,
-          operation: "upsert",
-          payload: unres.payload,
-        });
-      }
-    }
-
-    // Preserve canonical raw values, including corrupt/legacy records and device-only fields.
-    // Reconstructing partial maps changes settings/history shapes and can overwrite the source.
-    const archiveRecords: { key: string; value: string }[] = [];
-    if (!isLocalSource) {
-      for (const domain of USER_DATA_DOMAINS) {
-        const value = sourceSnapshotMap[domain];
-        if (value !== undefined) archiveRecords.push({ key: buildLocalScopedKey(userId, datasetId, domain), value });
-      }
-    }
+    const now = new Date().toISOString();
+    manifest.intents = plan.actionsToEnqueue.map((action) => ({ ...action, formatVersion: 1,
+      mutationId: generateUuid(), userId, deviceId: getOrInitializeDeviceId(), createdAt: now, updatedAt: now,
+      status: "pending", retryCount: 0, nextRetryAt: null }));
+    manifest.unresolvedIntents = plan.unresolvedRecords.map((record) => ({ ...record,
+      domain: record.domain as import("./syncTypes").SyncDomain, id: generateUuid(), mutationId: generateUuid(),
+      datasetId, operationId: manifest.operationId, payloadFormat: "local", operation: "upsert", createdAt: now }));
     manifest.recordDispositions = [
+      ...manifest.recordDispositions.filter((item) => item.status === "corrupt"),
       ...plan.localOnlyRecords.map((r) => ({ domain: r.domain, entityKey: r.entityKey, status: "local-only" as const, reason: r.reason })),
       ...plan.unresolvedRecords.map((r) => ({ domain: r.domain, entityKey: `${r.bookId}:${r.chapterNumber}`, status: "unresolved" as const, reason: "Awaiting catalog resolution" })),
+      ...manifest.intents.map((m) => ({ domain: m.domain, entityKey: m.entityKey, status: "compatible" as const })),
     ];
+    writeRawVerified(key, JSON.stringify(manifest));
+  }
+  if (consent === "merge") {
+    await acquireWriteLock(userId, tabId, () => {
+      recoverDurableWrites(userId);
+      boundary();
+      const transaction = beginDurableWrites(userId, "sync", [datasetId]);
+      try {
+        const priorLedger = getMigrationLedger(userId, datasetId);
+        registerMigrationLedger(userId, datasetId, manifest.operationId, manifest.sourceChecksum,
+          manifest.intents!, manifest.backupReference, transaction.write, manifest.unresolvedIntents?.map((r) => r.id) ?? []);
+        if (!priorLedger && manifest.unresolvedIntents?.length) {
+          const unresolved = getUnresolvedRecords(userId);
+          transaction.write(buildUnresolvedKey(userId), JSON.stringify([...unresolved, ...manifest.unresolvedIntents]));
+        }
+        transaction.commit();
+      } catch (error) { transaction.rollback(); throw error; }
+    });
+    boundary();
+  }
 
-    // Chunk mutations into batches of max 50 to respect capacity soft limits
-    const BATCH_SIZE = 50;
-    const accumulatedEnqueuedIds: string[] = [];
+  if (!manifest.handoffComplete) {
+    sourceUnchanged();
+    const localSource = manifest.sourceScope!.kind === "local";
+    const transaction = beginDurableWrites(userId, "handoff", [datasetId]);
+    try {
+      // Publish no scope event until archive, exact cleanup and rotation are durable.
+      if (!localSource) {
+        const owner = readProvenance();
+        if (owner && (owner.datasetId !== datasetId || (owner.claimedByUserId && owner.claimedByUserId !== userId))) throw new Error("Dataset ownership changed before handoff");
+        transaction.write(PROVENANCE_KEY, JSON.stringify({ version: 1, datasetId, claimedByUserId: userId, claimedAt: new Date().toISOString() }));
+        for (const [domain, value] of Object.entries(entries)) {
+          const target = buildLocalScopedKey(userId, datasetId, domain as StorageDomain);
+          if (localStorage.getItem(target) !== null && localStorage.getItem(target) !== value) throw new Error("Owned archive changed; preserved");
+          transaction.write(target, value);
+        }
+        sourceUnchanged();
+        for (const source of sources) if (source.expectedValue !== null) transaction.write(source.key, null);
+        const nextId = `ds-${generateUuid()}`;
+        transaction.write(PROVENANCE_KEY, JSON.stringify({ version: 1, datasetId: nextId }));
+        transaction.write("novel-reader:dataset-id", nextId);
+      }
+      transaction.write(`novel-reader:active-local-dataset:${userId}`, consent === "keep-local" ? datasetId : null);
+      transaction.write(buildDeferredDatasetKey(userId, datasetId), consent === "keep-local"
+        ? JSON.stringify({ userId, datasetId, deferredAt: new Date().toISOString() }) : null);
+      manifest = { ...manifest, handoffComplete: true, status: consent === "merge" ? "pending-sync" : "completed", updatedAt: new Date().toISOString() };
+      transaction.write(key, JSON.stringify(manifest));
+      boundary();
+      transaction.commit();
+    } catch (error) { transaction.rollback(); throw error; }
+    setStorageScope(consent === "keep-local" ? { kind: "local", userId, datasetId } : { kind: "user", userId });
+    notifyStorageScopeSelectionChanged();
+  }
+  if (consent !== "merge") return manifest;
 
-    const { syncOutbox } = await import("./syncOutbox");
-    await syncOutbox.initialize(userId);
-
-    assertBoundary();
-    const totalSteps = Math.max(1, mutationsToEnqueue.length);
-    for (let i = 0; i < totalSteps; i += BATCH_SIZE) {
-      const chunk = mutationsToEnqueue.slice(i, i + BATCH_SIZE);
-      const queued = getAllMutationsForUser(userId);
-      if (chunk.some((m) => existingMutationIds.has(m.mutationId) && !queued.some((q) => q.mutationId === m.mutationId))) {
+  await syncOutbox.initialize(userId);
+  boundary();
+  // Retain the existing total-capacity safety guard.
+  if (syncOutbox.getCapacityUsage(userId).isOverCapacity) return manifest;
+  let index = 0;
+  while (index < manifest.intents!.length) {
+    const queued = getAllMutationsForUser(userId);
+    const available = syncOutbox.getCapacityUsage(userId);
+    const chunk: SyncMutation[] = [];
+    let bytes = 0;
+    while (index < manifest.intents!.length && chunk.length < 50) {
+      const mutation = manifest.intents![index];
+      assertReceiptIntent(userId, mutation);
+      const receipt = getReceipt(userId, mutation.mutationId);
+      if (getReceiptOutcome(userId, mutation.mutationId) === "accepted" || receipt?.replacementMutationId ||
+          receipt?.status === "conflict" || receipt?.status === "discarded" || queued.some((m) => m.mutationId === mutation.mutationId)) { index++; continue; }
+      if (receipt?.status === "submitted" || manifest.enqueuedMutationIds.includes(mutation.mutationId)) {
         manifest.status = "needs-attention";
-        manifest.updatedAt = new Date().toISOString();
-        localStorage.setItem(manifestKey, JSON.stringify(manifest));
+        writeRawVerified(key, JSON.stringify(manifest));
         return manifest;
       }
-      const isFirstBatch = i === 0;
-      const archiveChunk = isFirstBatch ? archiveRecords : [];
-
-      // Requirement C: Check outbox capacity before batch enqueue
-      const { syncOutbox } = await import("./syncOutbox");
-      const usage = syncOutbox.getCapacityUsage(userId);
-      const newChunk = chunk.filter((m) => !queued.some((q) => q.mutationId === m.mutationId));
-      const requiredBytes = newChunk.reduce((sum, m) => sum + new TextEncoder().encode(JSON.stringify(m)).byteLength, 0);
-      if (usage.isOverCapacity || newChunk.length > usage.remainingItems || requiredBytes > usage.remainingBytes) {
-        manifest.status = "pending-sync";
-        manifest.updatedAt = new Date().toISOString();
-        localStorage.setItem(manifestKey, JSON.stringify(manifest));
-        notifyOutboxChanged(userId);
-        return manifest;
-      }
-
-      await commitMigrationBatch(userId, tabId, chunk, archiveChunk, operationId, assertBoundary);
-      assertBoundary();
-      if (chunk.length > 0) {
-        accumulatedEnqueuedIds.push(...chunk.map((m) => m.mutationId));
-      }
-
-      manifest.enqueuedMutationIds = Array.from(new Set([...existingMutationIds, ...accumulatedEnqueuedIds]));
-      manifest.status = "pending-sync";
-      manifest.updatedAt = new Date().toISOString();
-      localStorage.setItem(manifestKey, JSON.stringify(manifest));
-
-      notifyOutboxChanged(userId);
+      const size = new TextEncoder().encode(JSON.stringify(mutation)).byteLength;
+      if (chunk.length >= available.remainingItems || bytes + size > available.remainingBytes) break;
+      chunk.push(mutation); bytes += size; index++;
     }
+    if (chunk.length === 0) { if (index === manifest.intents!.length) break; return manifest; }
+    await commitMigrationBatch(userId, tabId, chunk, [], manifest.operationId, boundary, datasetId);
+    boundary();
+    manifest.enqueuedMutationIds = [...new Set([...manifest.enqueuedMutationIds, ...chunk.map((m) => m.mutationId)])];
+    writeRawVerified(key, JSON.stringify(manifest));
+    notifyOutboxChanged(userId);
   }
-
-  if (getAuthGeneration() !== initialAuthGen) {
-    throw new Error("Auth generation changed during migration execution");
-  }
-
-  // Requirement C: Reconcile outcomes before marking status completed
-  if (consent === "merge" && manifest.enqueuedMutationIds.length > 0) {
-    const { syncOutbox } = await import("./syncOutbox");
-    const summary = await syncOutbox.getSummary(userId);
-    if (summary.totalCount > 0) {
-      manifest.status = "pending-sync";
-      manifest.updatedAt = new Date().toISOString();
-      localStorage.setItem(manifestKey, JSON.stringify(manifest));
-      notifyOutboxChanged(userId);
-      return manifest;
-    }
-    // Queue absence is not proof of server acceptance (discard/conflict can remove items).
-    // Keep source and protected backup until per-intent outcomes can be verified.
-    manifest.status = "needs-attention";
-    manifest.updatedAt = new Date().toISOString();
-    localStorage.setItem(manifestKey, JSON.stringify(manifest));
-    return manifest;
-  }
-
-  // Clear active-local dataset pointer and deferred marker when switching to account scope
-  setActiveLocalDatasetId(userId, null);
-  clearDeferredDatasetMarker(userId, datasetId);
-
-  writeProvenance({
-    version: 1,
-    claimedByUserId: userId,
-    datasetId,
-    claimedAt: new Date().toISOString(),
-  });
-
-  // Owned-local data remains available for restore/local-only records after scope changes.
-  if (!isLocalSource) finalizeSourceKeys(sourceSnapshots);
-  manifest.status = "completed";
+  const ledger = getMigrationLedger(userId, datasetId);
+  if (!ledger) throw new Error("Migration ledger disappeared; completion refused");
+  const outcomes = ledger.mutationIds.map((id) => getReceiptOutcome(userId, id));
+  if (outcomes.includes("discarded")) manifest.status = "needs-attention";
+  else if (!ledger.unresolvedIds?.length && !getUnresolvedRecords(userId).some((r) => r.operationId === manifest.operationId) &&
+      outcomes.every((outcome) => outcome === "accepted")) manifest.status = "completed";
   manifest.updatedAt = new Date().toISOString();
-  localStorage.setItem(manifestKey, JSON.stringify(manifest));
-  notifyStorageScopeSelectionChanged();
+  writeRawVerified(key, JSON.stringify(manifest));
   return manifest;
+}
+
+/** Recover shared handoffs before a reader is mounted; uses the executor's global lock. */
+export async function recoverMigrationHandoffs(): Promise<void> {
+  if (typeof navigator === "undefined" || !navigator.locks) {
+    if (Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).some((key) => key?.startsWith("novel-reader:durable-writes:"))) throw new Error("Recovery requires an exclusive browser lock");
+    return;
+  }
+  await navigator.locks.request("novel-reader:anonymous-migration", () => recoverDurableWrites(undefined, true));
+}
+
+export async function resumePendingMigration(
+  userId: string,
+  options?: MigrationExecutionOptions
+): Promise<MigrationManifest | null> {
+  if (!isValidUserId(userId)) return null;
+  const prefix = `${MANIFEST_PREFIX}${userId}:`;
+  const manifestKeys: string[] = [];
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (key?.startsWith(prefix)) manifestKeys.push(key);
+  }
+  for (const key of manifestKeys.sort()) {
+    const raw = localStorage.getItem(key);
+    if (!raw) continue;
+    const manifest = validateMigrationManifest(JSON.parse(raw));
+    if (manifest.userId !== userId || buildManifestKey(userId, manifest.datasetId) !== key) {
+      throw new Error("Migration manifest key ownership mismatch");
+    }
+    if (manifest.status === "pending-sync" || (manifest.sourceScope !== undefined &&
+        ["preparing", "importing"].includes(manifest.status) && manifest.enqueuedMutationIds.length === 0)) {
+      return executeAnonymousDataMigration(userId, manifest.datasetId, manifest.consent, options);
+    }
+  }
+  return null;
 }

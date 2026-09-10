@@ -176,10 +176,16 @@ export class SyncLeaseManager {
     }
   }
 
+  private handlePageHide = (): void => {
+    this.release();
+  };
+
   private registerEvents(): void {
     if (typeof window !== "undefined") {
       if (typeof document !== "undefined") document.addEventListener("visibilitychange", this.handleVisibilityChange);
       window.addEventListener("focus", this.handleVisibilityChange);
+      window.addEventListener("pagehide", this.handlePageHide);
+      window.addEventListener("beforeunload", this.handlePageHide);
     }
   }
 
@@ -187,6 +193,8 @@ export class SyncLeaseManager {
     if (typeof window !== "undefined") {
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", this.handleVisibilityChange);
       window.removeEventListener("focus", this.handleVisibilityChange);
+      window.removeEventListener("pagehide", this.handlePageHide);
+      window.removeEventListener("beforeunload", this.handlePageHide);
     }
   }
 

@@ -2,15 +2,21 @@ import { buildMutationKey, buildOutboxMetadataKey, buildProcessingLeaseKey, getS
 import type { SyncBlockedReason, SyncDomain, SyncMutation, SyncQueueSummary } from "./syncTypes";
 import { validateMutation } from "./syncValidators";
 import { acquireWriteLock } from "./syncWriteLock";
-import { saveDomainMetadata } from "./syncMetadata";
 import { getAuthGeneration } from "./syncTab";
 import { markSyncRecovery } from "./syncRecovery";
+import { listConflicts, notifyConflictChanged } from "./syncConflictStore";
 import {
   applyValidatedServerCurrent,
-  captureDomainApplySnapshot,
+  writeDomainMetadataVerified,
   notifyDomainChange,
-  restoreDomainApplySnapshotVerified,
 } from "./syncLocalApply";
+import {
+  beginDurableWrites,
+  recoverDurableWrites,
+  assertReceiptIntent,
+  type DurableWriter,
+  recordTerminalReceipt,
+} from "./anonymousDataReceipts";
 
 const MAX_MUTATION_COUNT = 1000;
 const MAX_QUEUE_BYTES = 1024 * 1024;
@@ -198,7 +204,7 @@ export function getAllMutationsForUser(userId: string): SyncMutation[] {
 export async function enqueueInternal(
   userId: string,
   input: Omit<SyncMutation, "status" | "retryCount" | "nextRetryAt">,
-  options?: { deferNotification?: boolean }
+  options?: { deferNotification?: boolean; writer?: DurableWriter }
 ): Promise<SyncMutation> {
   assertMetadata(userId);
   if (localStorage.getItem(buildMutationKey(userId, input.mutationId)) !== null) {
@@ -212,7 +218,8 @@ export async function enqueueInternal(
       current.totalBytes + encoder.encode(raw).byteLength > MAX_QUEUE_BYTES) {
     throw new Error("outbox-capacity-exceeded");
   }
-  writeVerified(userId, mutation);
+  if (options?.writer) options.writer(buildMutationKey(userId, mutation.mutationId), raw);
+  else writeVerified(userId, mutation);
   if (!options?.deferNotification) notifyOutboxChanged(userId, mutation.mutationId);
   return mutation;
 }
@@ -224,6 +231,7 @@ async function updateMutation(
   update: (mutation: SyncMutation) => SyncMutation
 ): Promise<void> {
   await acquireWriteLock(userId, tabId, async () => {
+    recoverDurableWrites(userId);
     const mutation = readValid(userId, mutationId);
     if (!mutation) throw new Error("Mutation not found");
     writeVerified(userId, update(mutation));
@@ -244,7 +252,7 @@ export const syncOutbox = {
   },
 
   async enqueue(userId: string, tabId: string, input: Omit<SyncMutation, "status" | "retryCount" | "nextRetryAt">): Promise<SyncMutation> {
-    return acquireWriteLock(userId, tabId, () => enqueueInternal(userId, input));
+    return acquireWriteLock(userId, tabId, () => { recoverDurableWrites(userId); return enqueueInternal(userId, input); });
   },
 
   async get(userId: string, mutationId: string): Promise<SyncMutation | undefined> {
@@ -286,6 +294,7 @@ export const syncOutbox = {
 
   async acknowledge(userId: string, tabId: string, mutationId: string): Promise<void> {
     await acquireWriteLock(userId, tabId, async () => {
+    recoverDurableWrites(userId);
       if (!readValid(userId, mutationId)) throw new Error("Mutation not found");
       const key = buildMutationKey(userId, mutationId);
       localStorage.removeItem(key);
@@ -368,6 +377,34 @@ export const syncOutbox = {
     });
   },
 
+  async recordConflictAttempt(userId: string, tabId: string, mutationId: string, attemptId: string,
+    leaseToken: string, authGeneration: number, currentValue: unknown, serverRevision: number, signal: AbortSignal): Promise<void> {
+    await acquireWriteLock(userId, tabId, () => {
+      recoverDurableWrites(userId);
+      const scope = getStorageScope();
+      const lease = JSON.parse(localStorage.getItem(buildProcessingLeaseKey(userId)) ?? "null");
+      if (signal.aborted || getAuthGeneration() !== authGeneration || scope.kind !== "user" || scope.userId !== userId ||
+          !lease || lease.ownerTabId !== tabId || lease.leaseToken !== leaseToken || Date.now() > Date.parse(lease.expiresAt)) throw new Error("conflict-guard-mismatch");
+      const mutation = readValid(userId, mutationId);
+      if (!mutation || mutation.status !== "syncing" || mutation.processingAttemptId !== attemptId) throw new Error("attempt-mismatch");
+      if (!Number.isInteger(serverRevision) || serverRevision < 1) throw new Error("invalid-conflict-revision");
+      assertReceiptIntent(userId, mutation);
+      const registry = Object.fromEntries(listConflicts(userId).map((c) => [`${c.domain}:${c.entityKey}`, c]));
+      registry[`${mutation.domain}:${mutation.entityKey}`] = { domain: mutation.domain, entityKey: mutation.entityKey,
+        mutationId, localValue: mutation.payload, cloudValue: currentValue, serverRevision, blockedAt: new Date().toISOString() };
+      const transaction = beginDurableWrites(userId);
+      try {
+        transaction.write(`novel-reader:user:${userId}:sync-conflicts:v1`, JSON.stringify(registry));
+        transaction.write(buildMutationKey(userId, mutationId), JSON.stringify({ ...mutation, status: "blocked",
+          blockedReason: "conflict", lastErrorCode: "conflict", processingAttemptId: undefined, updatedAt: new Date().toISOString() }));
+        recordTerminalReceipt(userId, mutationId, "conflict", serverRevision, undefined, transaction.write);
+        transaction.commit();
+      } catch (error) { transaction.rollback(); throw error; }
+    });
+    notifyOutboxChanged(userId, mutationId);
+    notifyConflictChanged(userId);
+  },
+
   async acknowledgeAttempt(
     userId: string,
     tabId: string,
@@ -390,6 +427,7 @@ export const syncOutbox = {
       entityKey: "",
     };
     await acquireWriteLock(userId, tabId, async () => {
+    recoverDurableWrites(userId);
       if (signal.aborted) throw new Error("aborted");
       if (getAuthGeneration() !== authGeneration) throw new Error("auth-generation-mismatch");
       const scope = getStorageScope();
@@ -437,21 +475,16 @@ export const syncOutbox = {
         } catch { /* ignored */ }
       }
 
+      assertReceiptIntent(userId, mutation);
       const domain = mutation.domain;
       const entityKey = mutation.entityKey;
       const shouldApplyCurrent = !hasNewerMutation;
-      const domainSnapshot = captureDomainApplySnapshot(userId, domain, entityKey);
-
-      const snapshotMap = new Map<string, string | null>();
-      snapshotMap.set(key, mutationRaw);
-      for (const item of rebaseItems) {
-        snapshotMap.set(item.key, item.backupRaw);
-      }
+      const transaction = beginDurableWrites(userId);
 
       try {
         // Rebase newer pending mutations
         for (const item of rebaseItems) {
-          writeVerified(userId, item.rebased);
+          transaction.write(item.key, JSON.stringify(item.rebased));
         }
 
         if (shouldApplyCurrent) {
@@ -463,13 +496,13 @@ export const syncOutbox = {
             serverRevision,
             currentValue,
             mutationId,
-            { deferNotification: true }
+            { deferNotification: true, writer: transaction.write }
           );
         } else if (domain !== "reading-history" && serverRevision !== null) {
-          saveDomainMetadata(userId, domain, entityKey, {
+          writeDomainMetadataVerified(userId, domain, entityKey, {
             serverRevision,
             lastMutationId: mutationId,
-          });
+          }, transaction.write);
         }
 
         // Read-back verification of outbox key to ensure no concurrent modification
@@ -478,34 +511,29 @@ export const syncOutbox = {
           throw new Error("outbox-corrupted-during-ack");
         }
 
+        // Keep proof before deleting the only replayable intent. Rollback restores both.
+        recordTerminalReceipt(userId, mutationId, "acknowledged", serverRevision,
+          { serverOutcome: _status === "conflict" ? undefined : _status }, transaction.write);
+
         // Delete mutation from outbox (Compare-and-delete)
-        localStorage.removeItem(key);
+        try {
+          transaction.write(key, null);
+        } catch (error) {
+          if (localStorage.getItem(key) !== null) throw new Error("Outbox delete verification failed", { cause: error });
+          throw error;
+        }
         if (localStorage.getItem(key) !== null) {
           throw new Error("Outbox delete verification failed");
         }
+
+        transaction.commit();
         if (shouldApplyCurrent) {
           committedDomainNotification.shouldNotify = true;
           committedDomainNotification.domain = domain;
           committedDomainNotification.entityKey = entityKey;
         }
       } catch (err: unknown) {
-        let rollbackFailed = false;
-        for (const [k, backupVal] of snapshotMap.entries()) {
-          try {
-            restoreRawVerified(k, backupVal);
-          } catch {
-            rollbackFailed = true;
-          }
-        }
-        try {
-          restoreDomainApplySnapshotVerified(domainSnapshot);
-        } catch {
-          rollbackFailed = true;
-        }
-        if (rollbackFailed) {
-          try { markSyncRecovery("sync-ack-rollback-failed"); } catch { /* best effort */ }
-          throw new Error("sync-ack-rollback-failed");
-        }
+        transaction.rollback();
         throw err;
       }
     });
@@ -522,6 +550,7 @@ export const syncOutbox = {
 
   async recoverInterrupted(userId: string, tabId: string): Promise<void> {
     await acquireWriteLock(userId, tabId, async () => {
+    recoverDurableWrites(userId);
       const leaseRaw = localStorage.getItem(buildProcessingLeaseKey(userId));
       if (leaseRaw) {
         try {

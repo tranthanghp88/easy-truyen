@@ -4,6 +4,7 @@ import { enqueueInternal } from "./syncOutbox";
 import { setPersistenceMode } from "./storage";
 import type { LocalSyncTransactionJournal, SyncMutation } from "./syncTypes";
 import { validateMutation } from "./syncValidators";
+import { beginDurableWrites, recoverDurableWrites, assertReceiptIntent, getReceipt, mutationIdentity, markReceiptSubmitted } from "./anonymousDataReceipts";
 
 function calculateChecksum(value: string | null): string {
   if (value === null) return "null-hash";
@@ -68,6 +69,7 @@ export async function commitLocalAndEnqueue(
   beforeRawOverride?: string | null
 ): Promise<void> {
   return acquireWriteLock(userId, tabId, async () => {
+    recoverDurableWrites(userId);
     validateLocalKeyNamespace(userId, localKey);
 
     const candidate: SyncMutation = { ...mutationInput, status: "pending", retryCount: 0, nextRetryAt: null };
@@ -312,7 +314,7 @@ export function buildMigrationBatchKey(userId: string, batchId: string): string 
   return `novel-reader:user:${userId}:migration-batch:${batchId}`;
 }
 
-export function validateArchiveKeyAllowlist(userId: string, key: string): void {
+export function validateArchiveKeyAllowlist(userId: string, key: string, expectedDatasetId?: string): void {
   if (!isValidUserId(userId)) throw new Error("Invalid storage user id");
   const validUserKey = USER_DATA_DOMAINS.some((domain) => buildScopedKey({ kind: "user", userId }, domain) === key);
 
@@ -325,7 +327,9 @@ export function validateArchiveKeyAllowlist(userId: string, key: string): void {
       const datasetId = remainder.slice(0, firstColon);
       const domain = remainder.slice(firstColon + 1) as StorageDomain;
       if (isValidDatasetId(datasetId) && (USER_DATA_DOMAINS as readonly string[]).includes(domain)) {
-        validLocalKey = true;
+        if (!expectedDatasetId || datasetId === expectedDatasetId) {
+          validLocalKey = true;
+        }
       }
     }
   }
@@ -336,147 +340,52 @@ export function validateArchiveKeyAllowlist(userId: string, key: string): void {
 }
 
 export async function commitMigrationBatch(
-  userId: string,
-  tabId: string,
-  mutationsToEnqueue: SyncMutation[],
-  archiveRecords: { key: string; value: string }[],
-  operationId?: string,
-  assertBoundary: () => void = () => {}
+  userId: string, tabId: string, mutationsToEnqueue: SyncMutation[], archiveRecords: { key: string; value: string }[],
+  operationId?: string, assertBoundary: () => void = () => {}, expectedDatasetId?: string
 ): Promise<void> {
   return acquireWriteLock(userId, tabId, async () => {
+    recoverDurableWrites(userId);
     assertBoundary();
-    const batchId = mutationsToEnqueue[0]?.mutationId || `mb-${Date.now()}`;
-    const journalKey = buildMigrationBatchKey(userId, batchId);
-    if (localStorage.getItem(journalKey) !== null) throw new Error("Unrecovered migration batch journal preserved");
-    const mutationIds = mutationsToEnqueue.map((m) => m.mutationId);
-    if (new Set(mutationIds).size !== mutationIds.length ||
-        mutationsToEnqueue.some((m) => !validateMutation(m, userId).isValid) ||
-        new Set(archiveRecords.map((r) => r.key)).size !== archiveRecords.length) {
-      throw new Error("Invalid or duplicate migration batch input");
+    if (mutationsToEnqueue.length > 50 || new Set(mutationsToEnqueue.map((m) => m.mutationId)).size !== mutationsToEnqueue.length ||
+        new Set(archiveRecords.map((r) => r.key)).size !== archiveRecords.length) throw new Error("Invalid or duplicate migration batch input");
+    for (const m of mutationsToEnqueue) {
+      if (!validateMutation(m, userId).isValid) throw new Error("Invalid migration mutation");
+      if (localStorage.getItem(buildMigrationBatchKey(userId, m.mutationId)) !== null) throw new Error("Unrecovered migration batch journal preserved");
+      assertReceiptIntent(userId, m);
+      const receipt = getReceipt(userId, m.mutationId);
+      if (receipt && (receipt.operationId !== operationId || receipt.datasetId !== expectedDatasetId)) throw new Error("Migration receipt ownership mismatch");
+      const existing = readVerifiedMutation(userId, m.mutationId);
+      if (existing && mutationIdentity(existing) !== mutationIdentity(m)) throw new Error("Mutation payload collision or mismatch");
     }
-
-    for (const rec of archiveRecords) {
-      validateArchiveKeyAllowlist(userId, rec.key);
+    for (const record of archiveRecords) {
+      validateArchiveKeyAllowlist(userId, record.key, expectedDatasetId);
+      if (operationId && expectedDatasetId && !record.key.startsWith(`novel-reader:local:${userId}:${expectedDatasetId}:`)) throw new Error("Migration archive must belong to operation dataset");
     }
-
-    const archiveSnapshots = archiveRecords.map((rec) => ({
-      key: rec.key,
-      value: rec.value,
-      prevValue: localStorage.getItem(rec.key),
-    }));
-
-    // 1. Prior to any write under lock, classify mutations into newlyEnqueued vs preExisting
-    const newlyEnqueuedMutationIds: string[] = [];
-    const preExistingMutationIds: string[] = [];
-
-    for (const mut of mutationsToEnqueue) {
-      const existingKey = buildMutationKey(userId, mut.mutationId);
-      const existingRaw = localStorage.getItem(existingKey);
-      if (existingRaw) {
-        let existingMut: SyncMutation | null = null;
-        try {
-          existingMut = JSON.parse(existingRaw);
-        } catch {
-          throw new Error(`Corrupt existing mutation in outbox: ${mut.mutationId}`);
-        }
-        if (
-          existingMut &&
-          existingMut.userId === userId &&
-          existingMut.mutationId === mut.mutationId &&
-          existingMut.domain === mut.domain &&
-          existingMut.entityKey === mut.entityKey &&
-          existingMut.operation === mut.operation &&
-          JSON.stringify(existingMut.payload) === JSON.stringify(mut.payload)
-        ) {
-          preExistingMutationIds.push(mut.mutationId);
-          continue;
-        }
-        throw new Error(`Mutation payload collision or mismatch for ${mut.mutationId}`);
-      }
-      newlyEnqueuedMutationIds.push(mut.mutationId);
-    }
-
-    // 2. Persist and verify prepared journal containing explicit classification
-    const journal: MigrationBatchJournal = {
-      formatVersion: 1,
-      batchId,
-      userId,
-      operationId,
-      mutationIds,
-      newlyEnqueuedMutationIds,
-      preExistingMutationIds,
-      mutations: mutationsToEnqueue,
-      archiveKeys: archiveRecords.map((r) => r.key),
-      archiveSnapshots,
-      stage: "prepared",
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-
-    writeAndVerifyJournal(journalKey, journal);
-
-    const writtenArchiveKeys: { key: string; prevValue: string | null }[] = [];
-    const writtenNewMutations: string[] = [];
-
+    const archiveDatasetIds = archiveRecords.flatMap(({ key }) => {
+      const prefix = `novel-reader:local:${userId}:`;
+      if (!key.startsWith(prefix)) return [];
+      return [key.slice(prefix.length, key.indexOf(":", prefix.length))];
+    });
+    const transaction = beginDurableWrites(userId, "sync", [
+      ...new Set(expectedDatasetId ? [expectedDatasetId] : archiveDatasetIds),
+    ]);
     try {
-      // 3. Enqueue newly enqueued outbox mutations
-      for (const mut of mutationsToEnqueue) {
-        if (newlyEnqueuedMutationIds.includes(mut.mutationId)) {
-          assertBoundary();
-          // A write can succeed before its read-back throws. Roll back attempted writes too.
-          writtenNewMutations.push(mut.mutationId);
-          await enqueueInternal(userId, mut, { deferNotification: true });
-        }
+      for (const mutation of mutationsToEnqueue) {
+        assertBoundary();
+        if (!readVerifiedMutation(userId, mutation.mutationId)) await enqueueInternal(userId, mutation, { deferNotification: true, writer: transaction.write });
+        assertBoundary();
+        markReceiptSubmitted(userId, mutation.mutationId, transaction.write);
       }
-
-      journal.stage = "enqueued";
-      journal.updatedAt = new Date().toISOString();
-      writeAndVerifyJournal(journalKey, journal);
-
-      // 4. Write archive records with read-back verification
+      for (const record of archiveRecords) transaction.write(record.key, record.value);
       assertBoundary();
-      for (const rec of archiveSnapshots) {
-        writtenArchiveKeys.push({ key: rec.key, prevValue: rec.prevValue });
-        localStorage.setItem(rec.key, rec.value);
-        if (localStorage.getItem(rec.key) !== rec.value) {
-          throw new Error(`Archive record write verification failed for ${rec.key}`);
-        }
-      }
-
-      journal.stage = "completed";
-      journal.updatedAt = new Date().toISOString();
-      writeAndVerifyJournal(journalKey, journal);
-
-      localStorage.removeItem(journalKey);
-      if (localStorage.getItem(journalKey) !== null) {
-        throw new Error("Failed to remove completed migration batch journal key");
-      }
-    } catch (err) {
-      // Verified Rollback discipline: rollback archive records & newly enqueued mutations, verifying each restoration
-      try {
-        for (const item of writtenArchiveKeys) {
-          restoreAndVerify(item.key, item.prevValue);
-        }
-        for (const mutId of writtenNewMutations) {
-          const mutKey = buildMutationKey(userId, mutId);
-          localStorage.removeItem(mutKey);
-          if (localStorage.getItem(mutKey) !== null) {
-            throw new Error(`Rollback failed: could not remove new mutation ${mutId}`);
-          }
-        }
-      } catch (rollbackErr) {
-        setPersistenceMode("recovery");
-        throw new Error(`Rollback verification failed: ${String(rollbackErr)}`);
-      }
-
-      localStorage.removeItem(journalKey);
-      throw err;
-    }
+      transaction.commit();
+    } catch (error) { transaction.rollback(); throw error; }
   });
 }
 
 export async function recoverInterruptedMigrationBatches(userId: string, tabId: string): Promise<void> {
   return acquireWriteLock(userId, tabId, async () => {
+    recoverDurableWrites(userId);
     const prefix = `novel-reader:user:${userId}:migration-batch:`;
     const journalKeys: string[] = [];
 
@@ -520,6 +429,8 @@ export async function recoverInterruptedMigrationBatches(userId: string, tabId: 
               typeof s.value !== "string" || (s.prevValue !== null && typeof s.prevValue !== "string"))) {
           throw new Error("Invalid migration journal ownership or payload ledger; safety recovery required");
         }
+        // Old batch journals did not snapshot receipts. Preserve rather than invent rollback proof.
+        if (mutations.some((m) => getReceipt(userId, m.mutationId))) throw new Error("Legacy batch lacks receipt rollback proof; recovery preserved");
         for (const expected of mutations) {
           const stored = localStorage.getItem(buildMutationKey(userId, expected.mutationId));
           if (stored === null) {

@@ -2,14 +2,26 @@ import assert from "node:assert/strict";
 import test, { beforeEach } from "node:test";
 import {
   inspectAnonymousDataset,
+  inspectStorageDataset,
+  readProvenance,
   validateMigrationManifest,
   getMigrationEligibility,
   executeAnonymousDataMigration,
+  resumePendingMigration,
   buildManifestKey,
   buildDeferredDatasetKey,
   type MigrationManifest,
 } from "../../src/services/anonymousDataMigration";
 import { buildScopedKey, buildLocalScopedKey, setStorageScope, STORAGE_DOMAINS } from "../../src/services/storageScope";
+
+// Explicit complete-empty cloud response; cache absence is not cloud evidence.
+const emptyCloudTransport: import("../../src/services/syncTypes").SyncTransport = {
+  supports: () => true,
+  send: async () => { throw new Error("No network send expected in this unit fixture"); },
+  getSnapshotCutoff: async () => "2026-09-09T00:00:00Z",
+  listDomainPage: async () => ({ items: [], nextCursor: null, hasMore: false }),
+  getReadingHistorySnapshot: async () => [],
+};
 
 class MemoryStorage implements Storage {
   values = new Map<string, string>();
@@ -207,7 +219,7 @@ test("executeAnonymousDataMigration preserves multiple local-only bookmarks in c
   storage.setItem(legacyBookmarks, JSON.stringify(bmData));
 
   const inspection = inspectAnonymousDataset();
-  const manifest = await executeAnonymousDataMigration("user-1", inspection.datasetId, "merge");
+  const manifest = await executeAnonymousDataMigration("user-1", inspection.datasetId, "merge", { transport: emptyCloudTransport });
   assert.equal(manifest.status, "completed");
 
   const archKey = buildLocalScopedKey("user-1", inspection.datasetId, STORAGE_DOMAINS.bookmarks);
@@ -231,7 +243,7 @@ test("Section B: intent ledger remains 100% identical across consecutive resumes
   const inspection = inspectAnonymousDataset();
 
   // First run: creates initial manifest with intents ledger
-  const manifest1 = await executeAnonymousDataMigration("user-1", inspection.datasetId, "merge");
+  const manifest1 = await executeAnonymousDataMigration("user-1", inspection.datasetId, "merge", { transport: emptyCloudTransport });
   assert.ok(manifest1.intents);
   assert.equal(manifest1.intents.length, 3);
   const originalIntents = JSON.parse(JSON.stringify(manifest1.intents));
@@ -247,13 +259,13 @@ test("Section B: intent ledger remains 100% identical across consecutive resumes
   storage.setItem(legacyHistory, JSON.stringify(reorderedHistData));
 
   // First resume
-  const manifest2 = await executeAnonymousDataMigration("user-1", inspection.datasetId, "merge");
+  const manifest2 = await executeAnonymousDataMigration("user-1", inspection.datasetId, "merge", { transport: emptyCloudTransport });
   assert.deepEqual(manifest2.intents, originalIntents);
 
   // Second resume (consecutive resume)
   storedManifest.status = "importing";
   storage.setItem(manifestKey, JSON.stringify(storedManifest));
-  const manifest3 = await executeAnonymousDataMigration("user-1", inspection.datasetId, "merge");
+  const manifest3 = await executeAnonymousDataMigration("user-1", inspection.datasetId, "merge", { transport: emptyCloudTransport });
   assert.deepEqual(manifest3.intents, originalIntents);
 });
 
@@ -283,7 +295,7 @@ test("Section B: in-flight manifest missing intent ledger rejects execution with
   storage.setItem(manifestKey, JSON.stringify(incompleteManifest));
 
   await assert.rejects(
-    () => executeAnonymousDataMigration("user-1", inspection.datasetId, "merge"),
+    () => executeAnonymousDataMigration("user-1", inspection.datasetId, "merge", { transport: emptyCloudTransport }),
     /missing intent ledger/
   );
 });
@@ -306,14 +318,14 @@ test("Section C: migration respects capacity limits and avoids fake completion w
     });
 
     // Execution should yield pending-sync state instead of completing
-    const manifest = await executeAnonymousDataMigration("user-1", inspection.datasetId, "merge");
+    const manifest = await executeAnonymousDataMigration("user-1", inspection.datasetId, "merge", { transport: emptyCloudTransport });
     assert.equal(manifest.status, "pending-sync");
 
     // Restore capacity (drain outbox)
     (syncOutbox as any).getCapacityUsage = origGetCapacity;
 
     // Resume execution completes cleanly
-    const manifestCompleted = await executeAnonymousDataMigration("user-1", inspection.datasetId, "merge");
+    const manifestCompleted = await executeAnonymousDataMigration("user-1", inspection.datasetId, "merge", { transport: emptyCloudTransport });
     assert.equal(manifestCompleted.status, "completed");
   } finally {
     (syncOutbox as any).getCapacityUsage = origGetCapacity;
@@ -330,4 +342,129 @@ test("migration without browser exclusivity preserves every source key", async (
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
   await assert.rejects(executeAnonymousDataMigration("user-1", inspection.datasetId, "keep-local"), /exclusive browser lock/);
   assert.deepEqual([...storage.values.entries()], before);
+});
+
+test("inspectStorageDataset inspects active local scope correctly without touching guest", () => {
+  const userId = "user-local-test";
+  const datasetId = "ds-local-custom";
+  const localScope: StorageScope = { kind: "local", userId, datasetId };
+  const readingKey = buildLocalScopedKey(userId, datasetId, STORAGE_DOMAINS.reading);
+  storage.setItem(readingKey, JSON.stringify({ bookX: { progressPercent: 40 } }));
+
+  const localInspection = inspectStorageDataset(localScope, userId);
+  assert.equal(localInspection.hasData, true);
+  assert.equal(localInspection.datasetSource, "local");
+  assert.equal(localInspection.datasetId, datasetId);
+  assert.equal(localInspection.userId, userId);
+  assert.equal(localInspection.recordCounts.readingProgress, 1);
+});
+
+test("readProvenance adopts legacy dataset-id and throws recovery error on corrupt json", () => {
+
+  // 1. When empty, returns null
+  assert.equal(readProvenance(), null);
+
+  // 2. When corrupt JSON is present in provenance key, throws recovery error
+  storage.setItem("novel-reader:anonymous-provenance:v1", "invalid-json{");
+  assert.throws(() => readProvenance(), /Corrupt anonymous provenance format/);
+
+  // 3. When valid provenance is present, returns it
+  storage.setItem("novel-reader:anonymous-provenance:v1", JSON.stringify({
+    version: 1,
+    datasetId: "ds-valid-prov",
+    createdAt: new Date().toISOString(),
+  }));
+  const valid = readProvenance();
+  assert.equal(valid.datasetId, "ds-valid-prov");
+});
+
+test("Checkpoint P3 & P4: durable migration ledger registration and auto-resume behavior", async () => {
+  const { registerMigrationLedger, getReceipt, markReceiptSubmitted, recordTerminalReceipt } = await import("../../src/services/anonymousDataReceipts");
+
+  const userId = "user-receipt-test";
+  const datasetId = "ds-receipt-1";
+  const operationId = "op-receipt-1";
+  const mutationId = "550e8400-e29b-41d4-a716-446655440000";
+  const dummyMutation: any = {
+    formatVersion: 1,
+    mutationId,
+    userId,
+    deviceId: "dev-1",
+    domain: "reading-progress",
+    entityKey: "b1",
+    operation: "upsert",
+    payload: {},
+    baseServerRevision: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    status: "pending",
+  };
+
+  // Register ledger
+  const { getMigrationLedger } = await import("../../src/services/anonymousDataReceipts");
+  registerMigrationLedger(userId, datasetId, operationId, "chk-1", [dummyMutation]);
+  const ledger = getMigrationLedger(userId, datasetId);
+  assert.ok(ledger);
+  assert.equal(ledger?.mutationIds.length, 1);
+  assert.equal(ledger?.mutationIds[0], mutationId);
+
+  // Initial receipt is registered
+  let receipt = getReceipt(userId, mutationId);
+  assert.equal(receipt?.status, "registered");
+
+  // Mark submitted
+  markReceiptSubmitted(userId, mutationId, operationId);
+  receipt = getReceipt(userId, mutationId);
+  assert.equal(receipt?.status, "submitted");
+
+  // Record terminal receipt (acknowledged)
+  recordTerminalReceipt(userId, mutationId, "acknowledged");
+  receipt = getReceipt(userId, mutationId);
+  assert.equal(receipt?.status, "acknowledged");
+
+  // Verify resumePendingMigration returns null if manifest is not pending-sync
+  const nullResult = await resumePendingMigration("user-non-existent");
+  assert.equal(nullResult, null);
+});
+
+
+test("receipt key cannot impersonate another account or mutation", async () => {
+  const { buildReceiptKey, getReceipt } = await import("../../src/services/anonymousDataReceipts");
+  const id = "550e8400-e29b-41d4-a716-446655440010";
+  const key = buildReceiptKey("user-a", id);
+  const raw = JSON.stringify({ formatVersion: 1, mutationId: id, operationId: "op-1", datasetId: "ds-1",
+    userId: "user-b", domain: "bookmark", entityKey: id, status: "acknowledged", serverRevision: 1,
+    createdAt: "2026-09-09T00:00:00Z", updatedAt: "2026-09-09T00:00:00Z" });
+  storage.setItem(key, raw);
+  assert.throws(() => getReceipt("user-a", id), /ownership mismatch/);
+  assert.equal(storage.getItem(key), raw);
+});
+
+test("migration outcome waits for replacement ACK and never accepts discard", async () => {
+  const { buildReceiptKey, getReceiptOutcome } = await import("../../src/services/anonymousDataReceipts");
+  const original = "550e8400-e29b-41d4-a716-446655440010";
+  const replacement = "550e8400-e29b-41d4-a716-446655440011";
+  const base = { formatVersion: 1, operationId: "op-1", datasetId: "ds-1", userId: "user-a",
+    domain: "bookmark", entityKey: original, serverRevision: 1, intentIdentity: "fixture-immutable-intent",
+    createdAt: "2026-09-09T00:00:00Z", updatedAt: "2026-09-09T00:00:00Z" };
+  storage.setItem(buildReceiptKey("user-a", original), JSON.stringify({ ...base, mutationId: original,
+    status: "conflict", conflictAction: "use-device", replacementMutationId: replacement }));
+  storage.setItem(buildReceiptKey("user-a", replacement), JSON.stringify({ ...base, mutationId: replacement, status: "submitted" }));
+  assert.equal(getReceiptOutcome("user-a", original), "waiting");
+  storage.setItem(buildReceiptKey("user-a", replacement), JSON.stringify({ ...base, mutationId: replacement, status: "acknowledged", serverOutcome: "applied" }));
+  assert.equal(getReceiptOutcome("user-a", original), "accepted");
+  storage.setItem(buildReceiptKey("user-a", replacement), JSON.stringify({ ...base, mutationId: replacement, status: "discarded" }));
+  assert.equal(getReceiptOutcome("user-a", original), "discarded");
+});
+
+test("cloud snapshot rejects malformed history instead of treating it as empty", async () => {
+  const { fetchCloudDatasetSnapshot } = await import("../../src/services/anonymousDataSnapshot");
+  const transport = {
+    supports: () => true,
+    send: async () => { throw new Error("not used"); },
+    getSnapshotCutoff: async () => "2026-09-09T00:00:00Z",
+    listDomainPage: async () => ({ items: [], nextCursor: null, hasMore: false }),
+    getReadingHistorySnapshot: async () => [{}],
+  };
+  await assert.rejects(fetchCloudDatasetSnapshot("user-a", transport), /Invalid cloud history snapshot/);
 });
