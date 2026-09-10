@@ -1,0 +1,11 @@
+BEGIN;
+SELECT plan(7);
+SELECT ok(EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'avatars'), 'avatars bucket exists');
+SELECT ok((SELECT NOT public FROM storage.buckets WHERE id = 'avatars'), 'avatars bucket is private');
+SELECT is((SELECT file_size_limit FROM storage.buckets WHERE id = 'avatars'), 2097152::bigint, 'avatar size is limited to 2 MB');
+SELECT ok((SELECT allowed_mime_types @> ARRAY['image/jpeg','image/png','image/webp']::text[] FROM storage.buckets WHERE id = 'avatars'), 'avatar MIME allowlist is present');
+SELECT ok(EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'Avatar owner select'), 'owner select policy exists');
+SELECT ok(EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'Avatar owner insert'), 'owner insert policy exists');
+SELECT is((SELECT count(*) FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname IN ('Avatar owner select','Avatar owner insert','Avatar owner update','Avatar owner delete')), 4::bigint, 'all four owner policies exist');
+SELECT * FROM finish();
+ROLLBACK;

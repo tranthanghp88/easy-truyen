@@ -129,6 +129,52 @@ test.describe('Auth Foundation E2E - Configured Mode (Mocked Network Boundary)',
     expect(history).toContain('Truyện test');
   });
 
+  test('Account page shows identity, changes password, and uploads a private avatar', async ({ page }) => {
+    const user = { id: 'user-123', email: 'test@gmail.com', created_at: '2026-01-02T00:00:00Z', user_metadata: { display_name: 'Minh Thư' } };
+    await page.route('**/auth/v1/token*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+      access_token: 'fake-access-token', token_type: 'bearer', expires_in: 3600, refresh_token: 'fake-refresh-token', user,
+    }) }));
+    let passwordUpdated = false;
+    let avatarMetadataUpdated = false;
+    await page.route('**/auth/v1/user*', async route => {
+      if (route.request().method() === 'PUT') {
+        const body = route.request().postDataJSON() as { password?: string; data?: { avatar_path?: string } };
+        passwordUpdated ||= body.password === 'newpassword123';
+        avatarMetadataUpdated ||= body.data?.avatar_path?.startsWith('user-123/') === true;
+        const updated = body.data ? { ...user, user_metadata: { ...user.user_metadata, ...body.data } } : user;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: updated }) });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(user) });
+    });
+    await page.route('**/storage/v1/object/**', async route => {
+      if (route.request().url().includes('/object/sign/')) {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ signedURL: '/storage/v1/object/sign/avatars/user-123/avatar.png?token=signed' }) });
+      } else {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ Key: 'user-123/avatar.png' }) });
+      }
+    });
+
+    await page.goto('/dang-nhap');
+    await page.fill('#email', user.email);
+    await page.fill('#password', 'correctpassword');
+    await page.click('button[type="submit"]');
+    await page.locator('button.account-menu-trigger').click();
+    await page.getByRole('menuitem', { name: 'Thông tin tài khoản' }).click();
+    await expect(page).toHaveURL('/tai-khoan');
+    await expect(page.getByText(user.email, { exact: true })).toBeVisible();
+    await expect(page.getByText('Minh Thư', { exact: true })).toBeVisible();
+
+    await page.fill('#account-new-password', 'newpassword123');
+    await page.fill('#account-confirm-password', 'newpassword123');
+    await page.getByRole('button', { name: 'Đổi mật khẩu' }).click();
+    await expect(page.getByText('Đã đổi mật khẩu.')).toBeVisible();
+
+    await page.locator('input[type="file"]').setInputFiles({ name: 'avatar.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z7xkAAAAASUVORK5CYII=', 'base64') });
+    await expect(page.getByText('Đã cập nhật ảnh đại diện.')).toBeVisible();
+    expect(passwordUpdated).toBe(true);
+    expect(avatarMetadataUpdated).toBe(true);
+  });
   test('Should handle sign in credentials failure correctly with translated error', async ({ page }) => {
     // Mock sign in failure
     await page.route('**/auth/v1/token*', async route => {

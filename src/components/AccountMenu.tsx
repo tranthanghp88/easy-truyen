@@ -53,7 +53,7 @@ export const AccountMenu: React.FC = () => {
         aria-haspopup="true"
         title="Menu tài khoản"
       >
-        {initial}
+        {profile?.avatarUrl ? <img src={profile.avatarUrl} alt="" /> : initial}
       </button>
 
       {isOpen && (
@@ -63,6 +63,14 @@ export const AccountMenu: React.FC = () => {
             <span className="account-dropdown-email">{email}</span>
           </div>
 
+          <Link
+            to="/tai-khoan"
+            className="account-dropdown-action"
+            onClick={() => setIsOpen(false)}
+            role="menuitem"
+          >
+            Thông tin tài khoản
+          </Link>
           {user?.app_metadata?.role === 'admin' && import.meta.env.VITE_PUBLISHER_ENABLED !== "false" && (
             <Link
               to="/dang-truyen"

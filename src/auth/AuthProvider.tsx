@@ -13,6 +13,7 @@ export type AuthStatus =
 
 export interface Profile {
   displayName: string;
+  avatarUrl: string | null;
 }
 
 export interface SignUpInput {
@@ -31,6 +32,10 @@ export interface AuthActionResult {
   error?: AuthUiError;
 }
 
+export interface AvatarUpdateResult extends AuthActionResult {
+  avatarUrl?: string;
+}
+
 export interface AuthContextValue {
   status: AuthStatus;
   session: Session | null;
@@ -43,11 +48,19 @@ export interface AuthContextValue {
   signOut(): Promise<AuthActionResult>;
   requestPasswordReset(email: string): Promise<AuthActionResult>;
   updatePassword(password: string): Promise<AuthActionResult>;
+  updateAvatar(file: File): Promise<AvatarUpdateResult>;
   clearError(): void;
   setRecoveryFlow(active: boolean): void;
 }
 
 export const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+function profileFromUser(user: User): Profile {
+  return {
+    displayName: user.user_metadata?.display_name || user.email?.split('@')[0] || 'User',
+    avatarUrl: null,
+  };
+}
 
 interface AuthProviderProps {
   children: ReactNode;
@@ -71,6 +84,17 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const isMounted = useRef<boolean>(true);
   const prevUserIdRef = useRef<string | null>(null);
 
+  useEffect(() => {
+    const avatarPath = typeof user?.user_metadata?.avatar_path === 'string' ? user.user_metadata.avatar_path : null;
+    if (!supabase || !user || !avatarPath || !avatarPath.startsWith(`${user.id}/`)) return;
+    let active = true;
+    supabase.storage.from('avatars').createSignedUrl(avatarPath, 3600).then(({ data }) => {
+      if (active && data?.signedUrl) {
+        setProfile((current) => current ? { ...current, avatarUrl: data.signedUrl } : current);
+      }
+    });
+    return () => { active = false; };
+  }, [user]);
   // Safely update state only if component is mounted
   const safeUpdate = (fn: () => void) => {
     if (isMounted.current) {
@@ -101,9 +125,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
           if (initialSession) {
             setSession(initialSession);
             setUser(initialSession.user);
-            setProfile({
-              displayName: initialSession.user?.user_metadata?.display_name || initialSession.user?.email?.split('@')[0] || 'User',
-            });
+            setProfile(profileFromUser(initialSession.user));
             setStatus('authenticated');
           } else {
             setStatus('anonymous');
@@ -140,9 +162,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         if (currentSession) {
           setSession(currentSession);
           setUser(currentSession.user);
-          setProfile({
-            displayName: currentSession.user?.user_metadata?.display_name || currentSession.user?.email?.split('@')[0] || 'User',
-          });
+          setProfile(profileFromUser(currentSession.user));
           setStatus('authenticated');
         } else {
           setSession(null);
@@ -194,9 +214,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         if (data.session) {
           setSession(data.session);
           setUser(data.user);
-          setProfile({
-            displayName: data.user?.user_metadata?.display_name || data.user?.email?.split('@')[0] || 'User',
-          });
+          if (data.user) setProfile(profileFromUser(data.user));
           setStatus('authenticated');
         }
       });
@@ -226,9 +244,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         if (data.session) {
           setSession(data.session);
           setUser(data.user);
-          setProfile({
-            displayName: data.user?.user_metadata?.display_name || data.user?.email?.split('@')[0] || 'User',
-          });
+          if (data.user) setProfile(profileFromUser(data.user));
           setStatus('authenticated');
           setError(null);
         }
@@ -327,6 +343,49 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     }
   }, []);
 
+  const updateAvatar = useCallback(async (file: File): Promise<AvatarUpdateResult> => {
+    if (!isSupabaseConfigured || !supabase || !user) {
+      return { success: false, error: mapAuthError(new Error('configuration_missing')) };
+    }
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 2 * 1024 * 1024) {
+      return { success: false, error: { code: 'unknown', message: 'Ảnh phải là JPG, PNG hoặc WebP và không vượt quá 2 MB.' } };
+    }
+
+    const extension = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
+    const objectPath = `${user.id}/${globalThis.crypto.randomUUID()}.${extension}`;
+    try {
+      const bucket = supabase.storage.from('avatars');
+      const { error: uploadError } = await bucket.upload(objectPath, file, {
+        cacheControl: '3600', contentType: file.type, upsert: false,
+      });
+      if (uploadError) throw uploadError;
+      const { data: signedData, error: signedError } = await bucket.createSignedUrl(objectPath, 3600);
+      if (signedError || !signedData?.signedUrl) throw signedError || new Error('avatar_sign_failed');
+      const avatarUrl = signedData.signedUrl;
+      const previousPath = typeof user.user_metadata?.avatar_path === 'string' ? user.user_metadata.avatar_path : null;
+      const { data, error: updateError } = await supabase.auth.updateUser({
+        data: { ...user.user_metadata, avatar_path: objectPath },
+      });
+      if (updateError || !data.user) {
+        await bucket.remove([objectPath]);
+        if (updateError) throw updateError;
+        throw new Error('avatar_update_failed');
+      }
+      if (previousPath && previousPath !== objectPath && previousPath.startsWith(`${user.id}/`)) {
+        void bucket.remove([previousPath]);
+      }
+      safeUpdate(() => {
+        setUser(data.user);
+        setProfile({ ...profileFromUser(data.user), avatarUrl });
+        setError(null);
+      });
+      return { success: true, avatarUrl };
+    } catch (err) {
+      const mapped = mapAuthError(err);
+      safeUpdate(() => setError(mapped));
+      return { success: false, error: mapped };
+    }
+  }, [user]);
   const clearError = useCallback(() => {
     safeUpdate(() => setError(null));
   }, []);
@@ -358,6 +417,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         signOut,
         requestPasswordReset,
         updatePassword,
+        updateAvatar,
         clearError,
         setRecoveryFlow,
       }}

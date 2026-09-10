@@ -13,6 +13,7 @@ import { ResetPasswordPage } from "./pages/ResetPasswordPage";
 import { PersistenceScopeProvider } from "./context/PersistenceScopeProvider";
 import { SyncProvider } from "./context/SyncProvider";
 import { PublishStoryPage } from "./pages/PublishStoryPage";
+import { AccountPage } from "./pages/AccountPage";
 
 import { AnonymousDataMigrationProvider } from "./context/AnonymousDataMigrationProvider";
 import { LocalDataMigrationDialog } from "./components/LocalDataMigrationDialog";
@@ -40,6 +41,7 @@ export default function App() {
             <Route path="/quen-mat-khau" element={<ForgotPasswordPage />} />
             <Route path="/dat-lai-mat-khau" element={<ResetPasswordPage />} />
             <Route path="/auth/callback" element={<AuthCallbackPage />} />
+            <Route path="/tai-khoan" element={<AccountPage />} />
             <Route
               path="/dang-truyen"
               element={
