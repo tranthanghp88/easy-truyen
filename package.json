@@ -12,7 +12,7 @@
     "lint": "eslint src",
     "generate:fixtures": "node scripts/generate-fixture.cjs",
     "test": "npm run test:unit",
-    "test:unit": "tsx --test tests/unit/repository.test.ts tests/unit/storage.test.ts tests/unit/theme.test.ts tests/unit/migration.test.ts tests/unit/auth.test.ts tests/unit/storage-scope.test.ts tests/unit/account-storage-migration.test.ts tests/unit/sync-outbox.test.ts tests/unit/sync-transaction.test.ts tests/unit/sync-lease.test.ts tests/unit/sync-engine.test.ts tests/unit/sync-domains.test.ts tests/unit/sync-transport.test.ts tests/unit/sync-pull.test.ts tests/unit/sync-conflict-resolver.test.ts tests/unit/anonymous-data-migration.test.ts tests/unit/anonymous-data-backup.test.ts tests/unit/anonymous-data-merge.test.ts",
+    "test:unit": "tsx --test tests/unit/transfer.test.ts tests/unit/repository.test.ts tests/unit/storage.test.ts tests/unit/theme.test.ts tests/unit/migration.test.ts tests/unit/auth.test.ts tests/unit/storage-scope.test.ts tests/unit/account-storage-migration.test.ts tests/unit/sync-outbox.test.ts tests/unit/sync-transaction.test.ts tests/unit/sync-lease.test.ts tests/unit/sync-engine.test.ts tests/unit/sync-domains.test.ts tests/unit/sync-transport.test.ts tests/unit/sync-pull.test.ts tests/unit/sync-conflict-resolver.test.ts tests/unit/anonymous-data-migration.test.ts tests/unit/anonymous-data-backup.test.ts tests/unit/anonymous-data-merge.test.ts",
     "test:e2e": "playwright test",
     "test:e2e:sync:client": "playwright test tests/e2e/sync-client-concurrency.spec.ts",
     "test:e2e:sync:real": "playwright test tests/e2e/auth-sync-real.spec.ts",

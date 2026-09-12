@@ -1,3 +1,6 @@
+import { checksum, canonical } from "../_shared/transfer.ts";
+import { transferRoute } from "./transferRoute.ts";
+import { TransferError } from "../_shared/transfer.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, apikey, content-type", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" };
@@ -26,12 +29,27 @@ Deno.serve(async (req) => {
   const path = new URL(req.url).pathname.replace(/^.*\/novels\/?/, "");
 
   try {
-    if (req.method === "POST" && path === "publish") {
+    if (req.method === "POST" && (path === "publish" || path === "transfer")) {
       const bearer = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
       if (!bearer) return fail(401, "UNAUTHORIZED", "Missing authorization token");
       const { data: auth, error: authError } = await service.auth.getUser(bearer);
       if (authError || !auth.user) return fail(401, "UNAUTHORIZED", "Authentication failed");
       if (auth.user.app_metadata?.role !== "admin") return fail(403, "FORBIDDEN", "Only administrators can publish novels");
+      if (path === "transfer") {
+        try {
+          const { data, error } = await transferRoute(req, service, auth.user.id);
+          if (error) {
+            if (error.code === "23505") return fail(409, "SLUG_CONFLICT", "Slug or source ID already exists");
+            if (error.code === "42501") return fail(403, "FORBIDDEN", "Operation belongs to another account");
+            if (error.code === "22023") return fail(400, "INVALID_TRANSFER", error.message);
+            return fail(500, "PUBLISH_FAILED", "Publish could not be confirmed; retry the same operation");
+          }
+          return json({ result: data });
+        } catch (error) {
+          if (error instanceof TransferError) return fail(400, "INVALID_TRANSFER", error.message);
+          throw error;
+        }
+      }
       const form = await req.formData();
       const raw = form.get("command");
       if (typeof raw !== "string" || new TextEncoder().encode(raw).byteLength > 5 * 1024 * 1024) return fail(413, "PAYLOAD_TOO_LARGE", "Publish command is missing or too large");
@@ -39,25 +57,46 @@ Deno.serve(async (req) => {
       try { command = JSON.parse(raw); } catch { return fail(400, "INVALID_REQUEST", "Publish command is not valid JSON"); }
       if (!validateCommand(command)) return fail(400, "INVALID_REQUEST", "Publish command is invalid");
       const cmd = command as Record<string, unknown>, book = cmd.book as Record<string, unknown>;
-      let slug = cmd.mode === "update" ? String(cmd.existingBookSlug || "") : slugify(String(book.title));
+      const slug = cmd.mode === "update" ? String(cmd.existingBookSlug || "") : slugify(String(book.title));
       if (!/^[a-z0-9-]+$/.test(slug)) return fail(400, "INVALID_REQUEST", "Book slug is invalid");
+      async function cleanup(path: string) {
+        const { data, error } = await service.rpc("retire_publisher_cover", { p_path: path });
+        if (!error && data === true) { const { error: removeError } = await service.storage.from("novel-covers").remove([path]); if (!removeError) await service.from("publisher_cover_objects").update({ state: "deleted" }).eq("path", path); }
+      }
+      // Retry failed cleanup from earlier invocations. A tombstone prevents late commits.
+      const { data: garbage } = await service.from("publisher_cover_objects").select("path").in("state", ["pending", "deleting"]).lt("created_at", new Date(Date.now() - 3600000).toISOString()).limit(20);
+      for (const object of garbage || []) await cleanup(object.path);
       let coverUrl: string | null = null, coverPath: string | null = null;
       const cover = form.get("cover");
+      cmd.coverChecksum = null;
       if (cover instanceof File && cover.size > 0) {
         if (cover.size > 5 * 1024 * 1024 || !["image/jpeg", "image/png", "image/webp"].includes(cover.type)) return fail(400, "INVALID_COVER", "Cover must be JPG, PNG or WebP up to 5 MB");
         const extension = cover.type === "image/png" ? "png" : cover.type === "image/webp" ? "webp" : "jpg";
-        coverPath = `${String(cmd.bookId)}/${String(cmd.requestId)}.${extension}`;
+        coverPath = `${String(cmd.requestId)}/${crypto.randomUUID()}.${extension}`;
+        cmd.coverChecksum = await checksum(Array.from(new Uint8Array(await cover.arrayBuffer())));
+        const { data: prior, error: priorError } = await service.from("publish_requests").select("result,payload_identity").eq("request_id", cmd.requestId).maybeSingle();
+        if (priorError) return fail(500, "PUBLISH_FAILED", "Could not check prior operation");
+        if (prior) {
+          if (canonical(prior.payload_identity) !== canonical({ command: cmd, slug })) return fail(409, "PAYLOAD_MISMATCH", "Request ID was used with a different payload");
+          return json({ result: prior.result });
+        }
+        const { error: reservationError } = await service.from("publisher_cover_objects").insert({ path: coverPath, request_id: cmd.requestId });
+        if (reservationError) return fail(500, "COVER_UPLOAD_FAILED", "Could not reserve the cover");
         const { error } = await service.storage.from("novel-covers").upload(coverPath, cover, { contentType: cover.type, upsert: false });
-        if (error) return fail(500, "COVER_UPLOAD_FAILED", "Could not store the cover");
+        if (error) { await cleanup(coverPath); return fail(500, "COVER_UPLOAD_FAILED", "Could not store the cover"); }
         coverUrl = service.storage.from("novel-covers").getPublicUrl(coverPath).data.publicUrl;
       }
       const { data, error } = await service.rpc("publish_novel", { p_command: command, p_slug: slug, p_cover: coverUrl, p_cover_path: coverPath });
       if (error) {
-        if (coverPath) await service.storage.from("novel-covers").remove([coverPath]);
+        if (coverPath) await cleanup(coverPath);
+        if (error.code === "22023") return fail(409, "PAYLOAD_MISMATCH", "Request identity or revision is invalid");
         if (error.code === "23505") return fail(409, "SLUG_CONFLICT", "A book with this title or ID already exists");
         if (error.code === "P0002") return fail(404, "BOOK_NOT_FOUND", "Book not found");
         return fail(500, "PUBLISH_FAILED", "The publish transaction failed");
       }
+      if (coverPath) await cleanup(coverPath);
+      const { data: superseded } = await service.from("publisher_cover_objects").select("path").eq("request_id", cmd.requestId).eq("state", "pending");
+      for (const object of superseded || []) await cleanup(object.path);
       return json({ result: data });
     }
 

@@ -1,3 +1,4 @@
+import { TransferImport } from "../components/TransferImport";
 import React, { useState, useEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../auth/useAuth";
@@ -379,6 +380,7 @@ export const PublishStoryPage: React.FC = () => {
 
   return (
     <div className="pub-container">
+      {user && session && <TransferImport key={user.id} owner={user.id} token={session.access_token} /> }
       <div className="pub-card">
         <button type="button" className="ghost-button" onClick={() => navigate(-1)} style={{ marginBottom: "20px" }}>
           ← Trở lại

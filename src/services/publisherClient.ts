@@ -1,4 +1,4 @@
-import { type PublishBookCommand, type PublishBookResult } from "../publishing/contracts";
+import { validatePublishBookCommand, type PublishBookCommand, type PublishBookResult } from "../publishing/contracts";
 
 declare global {
   interface Window {
@@ -23,6 +23,8 @@ export async function publishBook(
   coverFile: File | null,
   accessToken: string
 ): Promise<PublishBookResult> {
+  const validation = validatePublishBookCommand(command);
+  if (!validation.isValid) throw new PublisherClientError(400, validation.errorCode || "INVALID_REQUEST", validation.reason || "Yêu cầu không hợp lệ");
   const formData = new FormData();
   formData.append("command", JSON.stringify(command));
   if (coverFile) {
@@ -75,5 +77,6 @@ export async function publishBook(
   ) {
     throw new PublisherClientError(response.status, "SERVER_ERROR", "Phản hồi đăng truyện không hợp lệ");
   }
+  if (result.status === "conflict") throw new PublisherClientError(409, "CONFLICT", "Phiên bản truyện đã thay đổi");
   return result;
 }
