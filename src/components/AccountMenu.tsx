@@ -78,7 +78,7 @@ export const AccountMenu: React.FC = () => {
               onClick={() => setIsOpen(false)}
               role="menuitem"
             >
-              Đăng truyện
+              Quản lý truyện
             </Link>
           )}
 
@@ -110,3 +110,4 @@ export const AccountMenu: React.FC = () => {
     </div>
   );
 };
+

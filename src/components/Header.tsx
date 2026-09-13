@@ -33,12 +33,12 @@ export function Header() {
         <NavLink to="/">Thư viện</NavLink>
         <a href="/#updated">Mới cập nhật</a>
         {import.meta.env.VITE_PUBLISHER_ENABLED !== "false" && (
-          <NavLink to="/dang-truyen">Đăng truyện</NavLink>
+          <NavLink to="/dang-truyen">Quản lý truyện</NavLink>
         )}
       </nav>
       <div className="header-actions">
         {status === "authenticated" && user?.app_metadata?.role === "admin" && import.meta.env.VITE_PUBLISHER_ENABLED !== "false" && (
-          <NavLink className="publisher-mobile-link" to="/dang-truyen">Đăng truyện</NavLink>
+          <NavLink className="publisher-mobile-link" to="/dang-truyen">Quản lý truyện</NavLink>
         )}
         <button
           className="icon-button"
@@ -78,3 +78,4 @@ export function Header() {
     </header>
   );
 }
+
