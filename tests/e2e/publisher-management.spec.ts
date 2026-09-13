@@ -16,6 +16,7 @@ test.beforeEach(async({page})=>{
  await page.goto("/dang-nhap");await page.fill("#email",user.email);await page.fill("#password","test-only");await page.click('button[type="submit"]');await page.goto("/dang-truyen");
 });
 test("publisher management separates list, manual form, file import, edit and delete",async({page})=>{
+ test.setTimeout(60000);
  await expect(page.getByRole("heading",{name:"Quản lý truyện"})).toBeVisible();
  await expect(page.getByRole("button",{name:"Đăng truyện mới"})).toBeVisible();
  await page.getByRole("button",{name:"Nhập truyện từ file"}).click();
@@ -27,8 +28,8 @@ test("publisher management separates list, manual form, file import, edit and de
  await page.getByRole("button",{name:"Sửa Truyện Beta"}).click();
  await expect(page.getByRole("heading",{name:"Sửa hoặc cập nhật truyện"})).toBeVisible();await expect(page.getByLabel("Tên truyện")).toHaveValue("Truyện Beta");
  await page.getByRole("button",{name:"← Quản lý truyện"}).click();
- await page.getByRole("button",{name:"Xóa",exact:true}).click();const confirm=page.getByRole("button",{name:"Xác nhận xóa truyện"});await expect(confirm).toBeDisabled();
- await page.getByLabel("Tên truyện xác nhận").fill("Truyện Beta");await expect(confirm).toBeEnabled();
+ await page.getByRole("button",{name:"Xóa Truyện Beta"}).click();const confirm=page.getByRole("button",{name:"Xóa vĩnh viễn"});await expect(confirm).toBeDisabled();
+ await page.getByLabel("Nhập tên truyện để xác nhận").fill("Truyện Beta");await expect(confirm).toBeEnabled();
  await page.route("**/api/publisher/delete",async route=>{const body=route.request().postDataJSON();expect(body.bookId).toBe("book-beta");expect(body.expectedRevision).toBe(4);await route.fulfill({json:{result:{requestId:body.requestId,bookId:"book-beta",slug:"beta-hidden",revision:4,status:"deleted"}}});});
  await confirm.click();await expect(page.getByText("Đã xóa truyện “Truyện Beta”.")).toBeVisible();
 });

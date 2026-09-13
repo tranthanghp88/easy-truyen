@@ -34,6 +34,18 @@ interface PendingPublish {
   command: PublishBookCommand;
 }
 
+const UiIcon = ({ name }: { name: "plus" | "upload" | "search" | "edit" | "trash" | "book" }) => {
+  const paths = {
+    plus: <><path d="M12 5v14M5 12h14" /></>,
+    upload: <><path d="M12 16V4m0 0L7 9m5-5 5 5" /><path d="M5 15v4h14v-4" /></>,
+    search: <><circle cx="11" cy="11" r="6" /><path d="m16 16 4 4" /></>,
+    edit: <><path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z" /><path d="m14 7 3 3" /></>,
+    trash: <><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7" /><path d="M10 11v5m4-5v5" /></>,
+    book: <><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3V4Z" /><path d="M8 17h11" /></>,
+  };
+  return <svg className="publisher-ui-icon" viewBox="0 0 24 24" aria-hidden="true">{paths[name]}</svg>;
+};
+
 async function fingerprintCover(file: File | null): Promise<string | null> {
   if (!file) return null;
   const digest = await globalThis.crypto.subtle.digest("SHA-256", await file.arrayBuffer());
@@ -440,50 +452,57 @@ export const PublishStoryPage: React.FC = () => {
   }
 
   if (view === "import") {
-    return <div className="pub-container">
-      <div className="pub-card">
-        <button type="button" className="ghost-button" onClick={() => setView("manage")}>← Quản lý truyện</button>
-        <h1 className="pub-title">Nhập truyện từ file</h1>
-        <p className="pub-subtitle">Chọn gói JSON được xuất từ a01, kiểm tra thông tin rồi xuất bản.</p>
-        {user && session && <TransferImport key={user.id} owner={user.id} token={session.access_token} />}
-      </div>
-    </div>;
+    return <main className="pub-container publisher-workspace">
+      <button type="button" className="publisher-back-link" onClick={() => setView("manage")}>← Quản lý truyện</button>
+      <header className="publisher-subpage-header"><span className="publisher-eyebrow">NHẬP DỮ LIỆU</span><h1>Nhập truyện từ file</h1><p>Chọn gói JSON được xuất từ a01, kiểm tra thông tin rồi xuất bản.</p></header>
+      {user && session && <TransferImport key={user.id} owner={user.id} token={session.access_token} />}
+    </main>;
   }
 
   if (view === "manage") {
-    return <div className="pub-container"><div className="pub-card">
-      <button type="button" className="ghost-button" onClick={() => navigate(-1)}>← Trở lại</button>
-      <h1 className="pub-title">Quản lý truyện</h1>
-      <p className="pub-subtitle">Tìm, sửa, cập nhật hoặc xóa các truyện đã đăng.</p>
-      {errorMsg && <div className="pub-alert pub-alert-danger">{errorMsg}</div>}
-      {successMsg && <div className="pub-alert pub-alert-success">{successMsg}</div>}
-      <div className="publisher-management-actions">
-        <button type="button" className="primary-button" onClick={() => { setMode("create"); void handleBookSelect(""); setView("form"); }}>Đăng truyện mới</button>
-        <button type="button" className="ghost-button" onClick={() => setView("import")}>Nhập truyện từ file</button>
-      </div>
-      <div className="pub-group">
-        <label htmlFor="book-search">Tìm truyện</label>
-        <input id="book-search" type="search" className="pub-input" value={bookSearch} onChange={(e) => setBookSearch(e.target.value)} placeholder="Tìm theo tên truyện, tác giả hoặc slug…" />
-        <small>{filteredBooks.length} / {booksList.length} truyện</small>
-      </div>
-      <div className="publisher-book-list" aria-label="Danh sách truyện đã đăng">
-        {filteredBooks.length === 0 ? <p>Không tìm thấy truyện phù hợp.</p> : filteredBooks.map((book) => <article className="publisher-book-row" key={book.id}>
-          <div><strong>{book.title}</strong><span>{book.author} · {book.slug} · {book.totalChapters} chương</span></div>
-          <div className="publisher-book-actions">
-            <button type="button" className="publisher-icon-button" aria-label={`Sửa ${book.title}`} title="Sửa hoặc cập nhật" onClick={() => startEdit(book.id)}>✎</button>
-            <button type="button" className="pub-danger-button" onClick={() => void prepareDelete(book)}>Xóa</button>
+    return <main className="pub-container publisher-workspace">
+      <section className="publisher-dashboard">
+        <header className="publisher-dashboard-header">
+          <div>
+            <span className="publisher-eyebrow">THƯ VIỆN CỦA BẠN</span>
+            <h1>Quản lý truyện</h1>
+            <p>Quản lý nội dung đã xuất bản tại một nơi.</p>
           </div>
-        </article>)}
-      </div>
-      {showDeleteConfirm && selectedBookForUpdate && <section className="pub-danger-zone" aria-label="Xác nhận xóa truyện">
-        <h3>Xóa truyện</h3>
-        <p>Thao tác này xóa truyện và toàn bộ chương khỏi website. Nhập chính xác tên truyện <strong>{selectedBookForUpdate.title}</strong> để xác nhận.</p>
-        <label htmlFor="delete-confirm-title">Tên truyện xác nhận</label>
-        <input id="delete-confirm-title" className="pub-input" value={deleteConfirmText} onChange={(e) => setDeleteConfirmText(e.target.value)} autoComplete="off" />
-        <div className="pub-actions"><button type="button" className="ghost-button" onClick={() => { setShowDeleteConfirm(false); setDeleteConfirmText(""); }}>Hủy</button><button type="button" className="pub-danger-button" disabled={isLoading || deleteConfirmText !== selectedBookForUpdate.title} onClick={() => void handleDeleteBook()}>Xác nhận xóa truyện</button></div>
-      </section>}
+          <button type="button" className="publisher-back-link" onClick={() => navigate(-1)}>← Về trang trước</button>
+        </header>
+        {errorMsg && <div className="pub-alert pub-alert-danger">{errorMsg}</div>}
+        {successMsg && <div className="pub-alert pub-alert-success">{successMsg}</div>}
+        <div className="publisher-create-grid">
+          <button type="button" className="publisher-create-card publisher-create-primary" onClick={() => { setMode("create"); void handleBookSelect(""); setView("form"); }}>
+            <span className="publisher-create-icon"><UiIcon name="plus" /></span><span><strong>Đăng truyện mới</strong><small>Nhập nội dung thủ công</small></span><span className="publisher-card-arrow">→</span>
+          </button>
+          <button type="button" className="publisher-create-card" onClick={() => setView("import") }>
+            <span className="publisher-create-icon"><UiIcon name="upload" /></span><span><strong>Nhập truyện từ file</strong><small>Tải lên gói JSON từ a01</small></span><span className="publisher-card-arrow">→</span>
+          </button>
+        </div>
+        <div className="publisher-library-head">
+          <div><h2>Truyện đã đăng</h2><span className="publisher-count-badge">{booksList.length}</span></div>
+          <label className="publisher-search" htmlFor="book-search"><UiIcon name="search" /><input id="book-search" type="search" value={bookSearch} onChange={(e) => setBookSearch(e.target.value)} placeholder="Tìm tên, tác giả hoặc slug" /><span className="sr-only">Tìm truyện</span></label>
+        </div>
+        <div className="publisher-book-list" aria-label="Danh sách truyện đã đăng">
+          {filteredBooks.length === 0 ? <div className="publisher-empty"><UiIcon name="book" /><h3>{booksList.length ? "Không tìm thấy truyện" : "Chưa có truyện nào"}</h3><p>{booksList.length ? "Thử một từ khóa khác." : "Đăng truyện mới hoặc nhập tệp để bắt đầu."}</p></div> : filteredBooks.map((book) => <article className="publisher-book-row" key={book.id}>
+            <div className="publisher-book-cover">{/^https?:/.test(book.cover) ? <img src={book.cover} alt="" /> : <span>{book.title.trim().charAt(0).toUpperCase()}</span>}</div>
+            <div className="publisher-book-info"><strong>{book.title}</strong><span>{book.author}</span><div><code>{book.slug}</code><span className="publisher-chapter-pill">{book.totalChapters} chương</span></div></div>
+            <div className="publisher-book-actions">
+              <button type="button" className="publisher-icon-button" aria-label={`Sửa ${book.title}`} title="Sửa hoặc cập nhật" onClick={() => startEdit(book.id)}><UiIcon name="edit" /></button>
+              <button type="button" className="publisher-icon-button publisher-delete-icon" aria-label={`Xóa ${book.title}`} title="Xóa truyện" onClick={() => void prepareDelete(book)}><UiIcon name="trash" /></button>
+            </div>
+          </article>)}
+        </div>
+      </section>
+      {showDeleteConfirm && selectedBookForUpdate && <div className="publisher-dialog-backdrop" role="presentation"><section className="publisher-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-dialog-title">
+        <span className="publisher-dialog-icon"><UiIcon name="trash" /></span><h2 id="delete-dialog-title">Xóa truyện?</h2>
+        <p>Toàn bộ chương của <strong>{selectedBookForUpdate.title}</strong> sẽ bị xóa khỏi website. Thao tác này không thể hoàn tác.</p>
+        <label htmlFor="delete-confirm-title">Nhập tên truyện để xác nhận</label><input id="delete-confirm-title" className="pub-input" value={deleteConfirmText} onChange={(e) => setDeleteConfirmText(e.target.value)} autoComplete="off" placeholder={selectedBookForUpdate.title} />
+        <div className="publisher-dialog-actions"><button type="button" className="publisher-cancel-button" onClick={() => { setShowDeleteConfirm(false); setDeleteConfirmText(""); }}>Hủy</button><button type="button" className="publisher-confirm-delete" disabled={isLoading || deleteConfirmText !== selectedBookForUpdate.title} onClick={() => void handleDeleteBook()}>Xóa vĩnh viễn</button></div>
+      </section></div>}
       {isLoading && <div className="pub-loading-overlay"><div className="pub-spinner" /><p>Đang xử lý...</p></div>}
-    </div></div>;
+    </main>;
   }
 
   return (
