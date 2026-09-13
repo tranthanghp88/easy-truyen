@@ -1,3 +1,4 @@
+import { TransferImport } from "../components/TransferImport";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../auth/useAuth";
@@ -47,6 +48,7 @@ export const PublishStoryPage: React.FC = () => {
   const [searchParams] = useSearchParams();
 
   const [mode, setMode] = useState<"create" | "update">("create");
+  const [view, setView] = useState<"manage" | "form" | "import">("manage");
   const [booksList, setBooksList] = useState<Book[]>([]);
   const [selectedBookId, setSelectedBookId] = useState<string>("");
   const [bookSearch, setBookSearch] = useState("");
@@ -86,7 +88,7 @@ export const PublishStoryPage: React.FC = () => {
 
   // Load books list for update mode
   useEffect(() => {
-    if (status === "authenticated" && isAdmin) {
+    if (status === "authenticated" && isAdmin && view === "manage") {
       novelRepository.listBooks()
         .then((books) => {
           setBooksList(books);
@@ -95,7 +97,7 @@ export const PublishStoryPage: React.FC = () => {
           setErrorMsg("Không thể tải danh sách truyện hiện có từ máy chủ.");
         });
     }
-  }, [status, isAdmin]);
+  }, [status, isAdmin, view]);
 
   // Handle selected book change in update mode
   const handleBookSelect = async (bookId: string) => {
@@ -167,6 +169,7 @@ export const PublishStoryPage: React.FC = () => {
     if (requestedMode === "update" && requestedBookId && booksList.some((book) => book.id === requestedBookId)) {
       const timer = window.setTimeout(() => {
         setMode("update");
+        setView("form");
         void handleBookSelect(requestedBookId);
       }, 0);
       return () => window.clearTimeout(timer);
@@ -217,6 +220,27 @@ export const PublishStoryPage: React.FC = () => {
       [field]: value
     };
     setChapters(nextChapters);
+  };
+
+  const startEdit = (bookId: string) => {
+    setMode("update");
+    setView("form");
+    void handleBookSelect(bookId);
+  };
+
+  const prepareDelete = async (book: Book) => {
+    setIsLoading(true); setErrorMsg(null); setSuccessMsg(null);
+    try {
+      const repo = novelRepository as unknown as HasGetBookManifest;
+      const manifest = await repo.getBookManifest(book.slug, true);
+      setSelectedBookId(book.id);
+      setExpectedRevision(manifest.revision || 1);
+      setDeleteConfirmText("");
+      setShowDeleteConfirm(true);
+      pendingDeleteRef.current = null;
+    } catch (err: unknown) {
+      setErrorMsg("Không thể tải revision mới nhất: " + (err instanceof Error ? err.message : String(err)));
+    } finally { setIsLoading(false); }
   };
 
   const handleDeleteBook = async () => {
@@ -415,14 +439,61 @@ export const PublishStoryPage: React.FC = () => {
     );
   }
 
+  if (view === "import") {
+    return <div className="pub-container">
+      <div className="pub-card">
+        <button type="button" className="ghost-button" onClick={() => setView("manage")}>← Quản lý truyện</button>
+        <h1 className="pub-title">Nhập truyện từ file</h1>
+        <p className="pub-subtitle">Chọn gói JSON được xuất từ a01, kiểm tra thông tin rồi xuất bản.</p>
+        {user && session && <TransferImport key={user.id} owner={user.id} token={session.access_token} />}
+      </div>
+    </div>;
+  }
+
+  if (view === "manage") {
+    return <div className="pub-container"><div className="pub-card">
+      <button type="button" className="ghost-button" onClick={() => navigate(-1)}>← Trở lại</button>
+      <h1 className="pub-title">Quản lý truyện</h1>
+      <p className="pub-subtitle">Tìm, sửa, cập nhật hoặc xóa các truyện đã đăng.</p>
+      {errorMsg && <div className="pub-alert pub-alert-danger">{errorMsg}</div>}
+      {successMsg && <div className="pub-alert pub-alert-success">{successMsg}</div>}
+      <div className="publisher-management-actions">
+        <button type="button" className="primary-button" onClick={() => { setMode("create"); void handleBookSelect(""); setView("form"); }}>Đăng truyện mới</button>
+        <button type="button" className="ghost-button" onClick={() => setView("import")}>Nhập truyện từ file</button>
+      </div>
+      <div className="pub-group">
+        <label htmlFor="book-search">Tìm truyện</label>
+        <input id="book-search" type="search" className="pub-input" value={bookSearch} onChange={(e) => setBookSearch(e.target.value)} placeholder="Tìm theo tên truyện, tác giả hoặc slug…" />
+        <small>{filteredBooks.length} / {booksList.length} truyện</small>
+      </div>
+      <div className="publisher-book-list" aria-label="Danh sách truyện đã đăng">
+        {filteredBooks.length === 0 ? <p>Không tìm thấy truyện phù hợp.</p> : filteredBooks.map((book) => <article className="publisher-book-row" key={book.id}>
+          <div><strong>{book.title}</strong><span>{book.author} · {book.slug} · {book.totalChapters} chương</span></div>
+          <div className="publisher-book-actions">
+            <button type="button" className="publisher-icon-button" aria-label={`Sửa ${book.title}`} title="Sửa hoặc cập nhật" onClick={() => startEdit(book.id)}>✎</button>
+            <button type="button" className="pub-danger-button" onClick={() => void prepareDelete(book)}>Xóa</button>
+          </div>
+        </article>)}
+      </div>
+      {showDeleteConfirm && selectedBookForUpdate && <section className="pub-danger-zone" aria-label="Xác nhận xóa truyện">
+        <h3>Xóa truyện</h3>
+        <p>Thao tác này xóa truyện và toàn bộ chương khỏi website. Nhập chính xác tên truyện <strong>{selectedBookForUpdate.title}</strong> để xác nhận.</p>
+        <label htmlFor="delete-confirm-title">Tên truyện xác nhận</label>
+        <input id="delete-confirm-title" className="pub-input" value={deleteConfirmText} onChange={(e) => setDeleteConfirmText(e.target.value)} autoComplete="off" />
+        <div className="pub-actions"><button type="button" className="ghost-button" onClick={() => { setShowDeleteConfirm(false); setDeleteConfirmText(""); }}>Hủy</button><button type="button" className="pub-danger-button" disabled={isLoading || deleteConfirmText !== selectedBookForUpdate.title} onClick={() => void handleDeleteBook()}>Xác nhận xóa truyện</button></div>
+      </section>}
+      {isLoading && <div className="pub-loading-overlay"><div className="pub-spinner" /><p>Đang xử lý...</p></div>}
+    </div></div>;
+  }
+
   return (
     <div className="pub-container">
       <div className="pub-card">
-        <button type="button" className="ghost-button" onClick={() => navigate(-1)} style={{ marginBottom: "20px" }}>
-          ← Trở lại
+        <button type="button" className="ghost-button" onClick={() => setView("manage")} style={{ marginBottom: "20px" }}>
+          ← Quản lý truyện
         </button>
-        <h1 className="pub-title">Trình xuất bản truyện</h1>
-        <p className="pub-subtitle">Đăng truyện mới hoặc cập nhật chương truyện trực tiếp lên hệ thống.</p>
+        <h1 className="pub-title">{mode === "create" ? "Đăng truyện mới" : "Sửa hoặc cập nhật truyện"}</h1>
+        <p className="pub-subtitle">{mode === "create" ? "Đăng truyện thủ công lên hệ thống." : "Chỉnh thông tin hoặc cập nhật chương của truyện đã chọn."}</p>
 
         {errorMsg && <div className="pub-alert pub-alert-danger">{errorMsg}</div>}
         {successMsg && (
@@ -446,52 +517,7 @@ export const PublishStoryPage: React.FC = () => {
           </div>
         )}
 
-        <div className="pub-tabs">
-          <button
-            type="button"
-            className={`pub-tab ${mode === "create" ? "active" : ""}`}
-            onClick={() => {
-              setMode("create");
-              handleBookSelect("");
-            }}
-          >
-            Đăng truyện mới
-          </button>
-          <button
-            type="button"
-            className={`pub-tab ${mode === "update" ? "active" : ""}`}
-            onClick={() => {
-              setMode("update");
-              handleBookSelect("");
-            }}
-          >
-            Cập nhật truyện hiện có
-          </button>
-        </div>
-
         <form onSubmit={handleSubmit} className="pub-form">
-          {mode === "update" && (
-            <div className="pub-group">
-              <label htmlFor="book-search">Tìm truyện</label>
-              <input id="book-search" type="search" className="pub-input" value={bookSearch} onChange={(e) => setBookSearch(e.target.value)} placeholder="Tìm theo tên truyện, tác giả hoặc slug…" />
-              <small>{filteredBooks.length} / {booksList.length} truyện</small>
-              <label htmlFor="book-select">Chọn truyện cần cập nhật</label>
-              <select
-                id="book-select"
-                className="pub-select"
-                value={selectedBookId}
-                onChange={(e) => handleBookSelect(e.target.value)}
-              >
-                <option value="">-- Chọn truyện từ thư viện --</option>
-                {filteredBooks.map((book) => (
-                  <option key={book.id} value={book.id}>
-                    {book.title} (Phiên bản: {book.slug})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
           {mode === "update" && selectedBookId && existingChapterNumbers.length > 0 && (
             <div className="pub-group">
               <label htmlFor="chapter-edit-select">Chọn chương cần sửa</label>
@@ -656,24 +682,7 @@ export const PublishStoryPage: React.FC = () => {
                 </button>
               </div>
 
-              {mode === "update" && selectedBookId && (
-                <section className="pub-danger-zone" aria-label="Xóa truyện">
-                  <h3>Xóa truyện</h3>
-                  {!showDeleteConfirm ? (
-                    <button type="button" className="pub-danger-button" onClick={() => setShowDeleteConfirm(true)}>Xóa truyện này</button>
-                  ) : (
-                    <>
-                      <p>Thao tác này xóa truyện và toàn bộ chương khỏi website. Nhập chính xác tên truyện <strong>{selectedBookForUpdate?.title}</strong> để xác nhận.</p>
-                      <label htmlFor="delete-confirm-title">Tên truyện xác nhận</label>
-                      <input id="delete-confirm-title" className="pub-input" value={deleteConfirmText} onChange={(e) => setDeleteConfirmText(e.target.value)} autoComplete="off" />
-                      <div className="pub-actions">
-                        <button type="button" className="ghost-button" onClick={() => { setShowDeleteConfirm(false); setDeleteConfirmText(""); }}>Hủy</button>
-                        <button type="button" className="pub-danger-button" disabled={isLoading || deleteConfirmText !== selectedBookForUpdate?.title} onClick={() => void handleDeleteBook()}>Xác nhận xóa truyện</button>
-                      </div>
-                    </>
-                  )}
-                </section>
-              )}
+
             </>
           )}
         </form>
