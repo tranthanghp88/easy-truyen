@@ -29,7 +29,8 @@
     "server:publisher": "tsx publisher/server.ts",
     "test:db": "supabase test db",
     "test:concurrency": "tsx --test tests/integration/db_concurrency.test.ts",
-    "test:concurrency:required": "tsx --test tests/integration/db_concurrency.test.ts"
+    "test:concurrency:required": "tsx --test tests/integration/db_concurrency.test.ts",
+    "build:hosted": "node scripts/build-hosted.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.112.3",
