@@ -600,3 +600,21 @@
   line-height: 1.6;
   margin-bottom: 24px;
 }
+.pub-danger-zone {
+  margin-top: 28px;
+  padding: 18px;
+  border: 1px solid color-mix(in srgb, #c0392b 55%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, #c0392b 8%, transparent);
+}
+.pub-danger-zone h3 { margin-top: 0; color: #b83226; }
+.pub-danger-button {
+  border: 0;
+  border-radius: 8px;
+  padding: 10px 16px;
+  color: white;
+  background: #b83226;
+  cursor: pointer;
+  font-weight: 700;
+}
+.pub-danger-button:disabled { opacity: .5; cursor: not-allowed; }

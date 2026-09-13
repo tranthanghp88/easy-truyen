@@ -1,8 +1,7 @@
-import { TransferImport } from "../components/TransferImport";
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../auth/useAuth";
-import { publishBook, PublisherClientError } from "../services/publisherClient";
+import { deleteBook, publishBook, PublisherClientError } from "../services/publisherClient";
 import { convertTextToParagraphs } from "../publishing/contracts";
 import { novelRepository } from "../data/repository";
 import type { PublishBookCommand, PublishBookResult } from "../publishing/contracts";
@@ -50,6 +49,9 @@ export const PublishStoryPage: React.FC = () => {
   const [mode, setMode] = useState<"create" | "update">("create");
   const [booksList, setBooksList] = useState<Book[]>([]);
   const [selectedBookId, setSelectedBookId] = useState<string>("");
+  const [bookSearch, setBookSearch] = useState("");
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState("");
 
   // Metadata states
   const [title, setTitle] = useState("");
@@ -75,6 +77,12 @@ export const PublishStoryPage: React.FC = () => {
   const isAdmin = user?.app_metadata?.role === "admin";
   const createBookIdRef = useRef(globalThis.crypto.randomUUID());
   const pendingPublishRef = useRef<PendingPublish | null>(null);
+  const pendingDeleteRef = useRef<{ bookId: string; revision: number; requestId: string } | null>(null);
+  const filteredBooks = useMemo(() => {
+    const query = bookSearch.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("vi");
+    if (!query) return booksList;
+    return booksList.filter((book) => `${book.title} ${book.author} ${book.slug}`.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("vi").includes(query));
+  }, [bookSearch, booksList]);
 
   // Load books list for update mode
   useEffect(() => {
@@ -95,6 +103,9 @@ export const PublishStoryPage: React.FC = () => {
     setErrorMsg(null);
     setSuccessMsg(null);
     setPublishedResult(null);
+    setShowDeleteConfirm(false);
+    setDeleteConfirmText("");
+    pendingDeleteRef.current = null;
 
     if (!bookId) {
       // Clear form
@@ -206,6 +217,30 @@ export const PublishStoryPage: React.FC = () => {
       [field]: value
     };
     setChapters(nextChapters);
+  };
+
+  const handleDeleteBook = async () => {
+    const selectedBook = booksList.find((book) => book.id === selectedBookId);
+    if (!session?.access_token || !selectedBook || expectedRevision === undefined) return;
+    if (deleteConfirmText !== selectedBook.title) {
+      setErrorMsg("Hãy nhập đúng tên truyện để xác nhận xóa.");
+      return;
+    }
+    setIsLoading(true); setErrorMsg(null); setSuccessMsg(null);
+    try {
+      const pending = pendingDeleteRef.current;
+      const requestId = pending?.bookId === selectedBook.id && pending.revision === expectedRevision ? pending.requestId : crypto.randomUUID();
+      pendingDeleteRef.current = { bookId: selectedBook.id, revision: expectedRevision, requestId };
+      await deleteBook(selectedBook.id, expectedRevision, session.access_token, requestId);
+      pendingDeleteRef.current = null;
+      novelRepository.invalidateBook(selectedBook.slug);
+      setBooksList((books) => books.filter((book) => book.id !== selectedBook.id));
+      await handleBookSelect("");
+      setSuccessMsg(`Đã xóa truyện “${selectedBook.title}”.`);
+    } catch (err: unknown) {
+      if (err instanceof PublisherClientError && err.code === "CONFLICT") setErrorMsg("Truyện đã thay đổi. Hãy chọn lại truyện trước khi xóa.");
+      else setErrorMsg("Không thể xóa truyện: " + (err instanceof Error ? err.message : String(err)));
+    } finally { setIsLoading(false); }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -356,6 +391,8 @@ export const PublishStoryPage: React.FC = () => {
     }
   };
 
+  const selectedBookForUpdate = booksList.find((book) => book.id === selectedBookId);
+
   // Protect route
   if (status === "initializing") {
     return (
@@ -380,7 +417,6 @@ export const PublishStoryPage: React.FC = () => {
 
   return (
     <div className="pub-container">
-      {user && session && <TransferImport key={user.id} owner={user.id} token={session.access_token} /> }
       <div className="pub-card">
         <button type="button" className="ghost-button" onClick={() => navigate(-1)} style={{ marginBottom: "20px" }}>
           ← Trở lại
@@ -436,6 +472,9 @@ export const PublishStoryPage: React.FC = () => {
         <form onSubmit={handleSubmit} className="pub-form">
           {mode === "update" && (
             <div className="pub-group">
+              <label htmlFor="book-search">Tìm truyện</label>
+              <input id="book-search" type="search" className="pub-input" value={bookSearch} onChange={(e) => setBookSearch(e.target.value)} placeholder="Tìm theo tên truyện, tác giả hoặc slug…" />
+              <small>{filteredBooks.length} / {booksList.length} truyện</small>
               <label htmlFor="book-select">Chọn truyện cần cập nhật</label>
               <select
                 id="book-select"
@@ -444,7 +483,7 @@ export const PublishStoryPage: React.FC = () => {
                 onChange={(e) => handleBookSelect(e.target.value)}
               >
                 <option value="">-- Chọn truyện từ thư viện --</option>
-                {booksList.map((book) => (
+                {filteredBooks.map((book) => (
                   <option key={book.id} value={book.id}>
                     {book.title} (Phiên bản: {book.slug})
                   </option>
@@ -616,6 +655,25 @@ export const PublishStoryPage: React.FC = () => {
                   {isLoading ? "Đang xử lý..." : "Xuất bản ngay"}
                 </button>
               </div>
+
+              {mode === "update" && selectedBookId && (
+                <section className="pub-danger-zone" aria-label="Xóa truyện">
+                  <h3>Xóa truyện</h3>
+                  {!showDeleteConfirm ? (
+                    <button type="button" className="pub-danger-button" onClick={() => setShowDeleteConfirm(true)}>Xóa truyện này</button>
+                  ) : (
+                    <>
+                      <p>Thao tác này xóa truyện và toàn bộ chương khỏi website. Nhập chính xác tên truyện <strong>{selectedBookForUpdate?.title}</strong> để xác nhận.</p>
+                      <label htmlFor="delete-confirm-title">Tên truyện xác nhận</label>
+                      <input id="delete-confirm-title" className="pub-input" value={deleteConfirmText} onChange={(e) => setDeleteConfirmText(e.target.value)} autoComplete="off" />
+                      <div className="pub-actions">
+                        <button type="button" className="ghost-button" onClick={() => { setShowDeleteConfirm(false); setDeleteConfirmText(""); }}>Hủy</button>
+                        <button type="button" className="pub-danger-button" disabled={isLoading || deleteConfirmText !== selectedBookForUpdate?.title} onClick={() => void handleDeleteBook()}>Xác nhận xóa truyện</button>
+                      </div>
+                    </>
+                  )}
+                </section>
+              )}
             </>
           )}
         </form>

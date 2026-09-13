@@ -95,10 +95,14 @@ orders; call the shared validator before writing. Integrate checksum semantics
 above (do not copy a05 browser account state). Prompt for slug and publication
 status without deriving a novel-completed claim from processing status.
 
-Until that UI exists, invoke the a05 adapter with an explicitly selected source
-folder, new output filename, slug, first chapter order and final chapter order. Import its JSON through
-“Nhập truyện từ a01”; review title, ID, range, cover state and create/update action,
-then publish. The original a01 repository remains unchanged.
+The Easy Truyện publisher no longer exposes a JSON-file import panel. The a01 app
+should validate the same package in memory and send the authenticated `begin`,
+`chapter`, and `commit` sequence directly to the transfer endpoint. It must use the
+admin user's bearer session and must never embed a service-role credential.
+
+The read-only a05 adapter remains available for contract diagnostics and offline
+package verification. It is not presented as an end-user publishing workflow. The
+original a01 repository remains unchanged until its direct publishing UI is implemented.
 
 ## Rollback and backup
 

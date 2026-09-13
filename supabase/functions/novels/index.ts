@@ -29,12 +29,38 @@ Deno.serve(async (req) => {
   const path = new URL(req.url).pathname.replace(/^.*\/novels\/?/, "");
 
   try {
-    if (req.method === "POST" && (path === "publish" || path === "transfer")) {
+    if (req.method === "POST" && (path === "publish" || path === "transfer" || path === "delete")) {
       const bearer = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
       if (!bearer) return fail(401, "UNAUTHORIZED", "Missing authorization token");
       const { data: auth, error: authError } = await service.auth.getUser(bearer);
       if (authError || !auth.user) return fail(401, "UNAUTHORIZED", "Authentication failed");
       if (auth.user.app_metadata?.role !== "admin") return fail(403, "FORBIDDEN", "Only administrators can publish novels");
+      if (path === "delete") {
+        const text = await req.text();
+        if (new TextEncoder().encode(text).byteLength > 4096) return fail(413, "PAYLOAD_TOO_LARGE", "Delete request is too large");
+        let command: Record<string, unknown>;
+        try { command = JSON.parse(text); } catch { return fail(400, "INVALID_REQUEST", "Delete request is not valid JSON"); }
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(command.requestId)) || !String(command.bookId || "").trim() || !Number.isSafeInteger(command.expectedRevision) || Number(command.expectedRevision) < 1) return fail(400, "INVALID_REQUEST", "Delete request is invalid");
+        const { data, error } = await service.rpc("delete_published_novel", { p_request: command.requestId, p_book_id: command.bookId, p_expected_revision: command.expectedRevision });
+        if (error) {
+          if (error.code === "P0002") return fail(404, "BOOK_NOT_FOUND", "Book not found");
+          if (error.code === "22023") return fail(409, "PAYLOAD_MISMATCH", "Request identity or revision is invalid");
+          return fail(500, "DELETE_FAILED", "The delete transaction failed");
+        }
+        if (data?.status === "conflict") return json({ result: data });
+        const coverPath = typeof data?.coverPath === "string" ? data.coverPath : null;
+        if (coverPath) {
+          const { count } = await service.from("published_books").select("id", { count: "exact", head: true }).eq("cover_path", coverPath);
+          if (!count) {
+            await service.rpc("retire_publisher_cover", { p_path: coverPath });
+            const removed = await service.storage.from("novel-covers").remove([coverPath]);
+            if (!removed.error) await service.from("publisher_cover_objects").update({ state: "deleted" }).eq("path", coverPath);
+          }
+        }
+        const { coverPath: _internalCoverPath, ...publicResult } = data as Record<string, unknown>;
+        void _internalCoverPath;
+        return json({ result: publicResult });
+      }
       if (path === "transfer") {
         try {
           const { data, error } = await transferRoute(req, service, auth.user.id);
