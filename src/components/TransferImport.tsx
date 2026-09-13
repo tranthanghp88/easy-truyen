@@ -37,6 +37,7 @@ export function TransferImport({ owner, token }: { owner: string; token: string 
       const existing = books.find(book => book.id === selected.book.id);
       if (existing && existing.slug !== selected.book.slug) throw new Error("ID nguồn đã xuất bản với slug khác");
       const current = existing ? (await (novelRepository as unknown as { getBookManifest(slug: string, bypassCache: boolean): Promise<{ revision: number }> }).getBookManifest(existing.slug, true)).revision : 0;
+      await validateAttempt({ requestId: crypto.randomUUID(), expectedRevision: current, package: selected });
       if (mounted.current) { setPackage(selected); setRevision(current); }
     } catch (error) { if (mounted.current) setMessage(error instanceof Error ? error.message : "Gói không hợp lệ"); }
     finally { active.current = false; if (mounted.current) setBusy(false); }
@@ -86,10 +87,13 @@ export function TransferImport({ owner, token }: { owner: string; token: string 
     {pkg && <dl>
       <dt>Truyện</dt><dd>{pkg.book.title} — {pkg.book.author}</dd>
       <dt>Slug</dt><dd>{pkg.book.slug}</dd><dt>ID nguồn</dt><dd>{pkg.source.bookId}</dd>
+      <dt>Khoảng chương</dt><dd>{pkg.chapters[0].number}–{pkg.chapters.at(-1)?.number}</dd>
       <dt>Số chương</dt><dd>{pkg.chapters.length}</dd>
       <dt>Chương đầu / cuối</dt><dd>{pkg.chapters[0].title} / {pkg.chapters.at(-1)?.title}</dd>
       <dt>Ảnh bìa</dt><dd>{revision ? "Giữ ảnh hiện tại" : "Bìa chữ"}</dd>
-      <dt>Thao tác</dt><dd>{revision ? "Cập nhật truyện" : "Tạo truyện mới"}</dd>
+      <dt>Hành động</dt><dd>{revision ? "Cập nhật truyện hiện có" : "Tạo truyện mới"}</dd>
+      <dt>Revision hiện tại</dt><dd>{revision}</dd>
+      <dt>Expected revision</dt><dd>{revision}</dd>
     </dl>}
     <p role="status">{message}</p>
     {pkg && !conflict && <button type="button" className="primary-button" disabled={!ready || busy || revision === undefined} onClick={() => void publish()}>{busy ? "Đang xuất bản…" : pending ? "Tiếp tục / Thử lại" : "Xuất bản truyện đã chọn"}</button>}

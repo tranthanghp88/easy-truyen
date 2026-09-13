@@ -15,7 +15,6 @@ const cases: [string,(p: TransferPackage)=>void][] = [
  ["missing chapter",p=>{p.chapters=[];}],
  ["duplicate chapter ID",p=>{p.chapters.push({...p.chapters[0],number:2});}],
  ["duplicate chapter order",p=>{p.chapters.push({...p.chapters[0],id:"another"});}],
- ["reordered source",p=>{p.chapters[0].number=2;}],
  ["manifest tampering",p=>{p.book.title="changed";}],
  ["credentials field",p=>{(p as any).token="never-export";}],
  ["invalid slug",p=>{p.book.slug="../secret";}],

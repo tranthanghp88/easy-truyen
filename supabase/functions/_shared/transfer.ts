@@ -60,15 +60,16 @@ export async function validateTransfer(value: unknown, manifestOnly = false): Pr
   value.book.tags.forEach((tag, index) => text(tag, `book.tags[${index}]`, 50));
   assert(Array.isArray(value.chapters) && value.chapters.length > 0 && value.chapters.length <= MAX_CHAPTERS, "chapters", "cần 1–20000 chương");
   const ids = new Set<string>(); const orders = new Set<number>();
+  let previousNumber: number | undefined;
   for (let index = 0; index < value.chapters.length; index++) {
     const chapter = value.chapters[index], field = `chapters[${index}]`;
     object(chapter, field, manifestOnly ? ["id", "number", "title", "checksum"] : ["id", "number", "title", "content", "checksum"]);
     id(chapter.id, `${field}.id`);
     assert(!ids.has(chapter.id as string), `${field}.id`, "trùng ID chương"); ids.add(chapter.id as string);
-    assert(Number.isSafeInteger(chapter.number) && !orders.has(chapter.number as number), `${field}.number`, "thứ tự không hợp lệ hoặc trùng");
+    assert(Number.isSafeInteger(chapter.number) && Number(chapter.number) >= 1 && !orders.has(chapter.number as number), `${field}.number`, "thứ tự không hợp lệ hoặc trùng");
     orders.add(chapter.number as number);
-    // The existing reader addresses dense one-based chapter numbers. Reject gaps; never renumber.
-    assert(chapter.number === index + 1, `${field}.number`, "phải đúng thứ tự liên tục từ 1; không tự đánh lại số nguồn");
+    if (previousNumber !== undefined) assert(chapter.number === previousNumber + 1, `${field}.number`, "khoảng chương phải liên tục và giữ nguyên số nguồn");
+    previousNumber = chapter.number as number;
     text(chapter.title, `${field}.title`, 300);
     assert(typeof chapter.checksum === "string" && /^[a-f0-9]{64}$/.test(chapter.checksum), `${field}.checksum`, "SHA-256 không hợp lệ");
     if (!manifestOnly) {
@@ -93,7 +94,8 @@ export async function validateAttempt(value: unknown): Promise<TransferAttempt> 
   object(value, "attempt", ["requestId", "expectedRevision", "package"]);
   assert(typeof value.requestId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value.requestId), "requestId", "UUID v4 không hợp lệ");
   assert(Number.isSafeInteger(value.expectedRevision) && Number(value.expectedRevision) >= 0, "expectedRevision", "revision không hợp lệ");
-  await validateTransfer(value.package);
+  const pkg = await validateTransfer(value.package);
+  assert(Number(value.expectedRevision) > 0 || pkg.chapters[0].number === 1, "package.chapters[0].number", "gói tạo truyện mới phải bắt đầu từ chương 1");
   return value as unknown as TransferAttempt;
 }
 

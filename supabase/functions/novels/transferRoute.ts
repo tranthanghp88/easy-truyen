@@ -22,7 +22,8 @@ export async function transferRoute(req: Request, service: SupabaseClient, owner
   const args: Record<string, unknown> = { p_action: action, p_request: requestId, p_owner: owner };
   if (action === "begin") {
     if (!Number.isSafeInteger(raw.expectedRevision) || raw.expectedRevision < 0) throw new TransferError("expectedRevision", "revision không hợp lệ");
-    await validateTransfer(raw.header, true);
+    const header = await validateTransfer(raw.header, true);
+    if (raw.expectedRevision === 0 && header.chapters[0].number !== 1) throw new TransferError("header.chapters[0].number", "gói tạo truyện mới phải bắt đầu từ chương 1");
     args.p_header = raw.header;
     args.p_revision = raw.expectedRevision;
     args.p_identity = await checksum({ header: raw.header, expectedRevision: raw.expectedRevision });

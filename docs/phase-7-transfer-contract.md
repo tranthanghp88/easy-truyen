@@ -17,7 +17,7 @@ chapters out of 1,218 source records. The local a05 samples remain excluded.
 | --- | --- | --- |
 | book.id | book.id and source.bookId | exact source ID |
 | chapter.id | chapters[].id | exact source ID |
-| chapter.order | chapters[].number | exact source order; dense 1-based required by existing reader |
+| chapter.order | chapters[].number | exact source order; never renumbered |
 | chapter.title | chapters[].title | exact source title |
 | resolved effective text | chapters[].content = [text] | byte-preserving Unicode string, including whitespace/newlines |
 | book.version | source.revision as decimal string | source provenance, never hosted revision |
@@ -40,6 +40,12 @@ Package fields are exactly `schemaVersion`, `source`, `book`, `chapters`,
 `manifestChecksum`. Unknown fields and versions fail. The version is `a01-a05/1`.
 Each chapter contains exactly `id`, `number`, `title`, `content`, `checksum`.
 Source contains `application: a01`, `bookId`, `revision`, `exportedAt`, `kind: real`.
+
+Each package contains one contiguous, ascending range of positive source chapter
+numbers. A create package (`expectedRevision: 0`) must start at chapter 1. An update
+package may start at any positive source number, including a single chapter such as
+2001–2001. Chapter numbers and IDs are never renumbered. Existing hosted chapters
+omitted from an update package remain intact.
 
 Canonical JSON recursively sorts object keys lexicographically and keeps array
 order; scalar encoding is JavaScript JSON.stringify. Hashes are lowercase hex
@@ -90,7 +96,7 @@ above (do not copy a05 browser account state). Prompt for slug and publication
 status without deriving a novel-completed claim from processing status.
 
 Until that UI exists, invoke the a05 adapter with an explicitly selected source
-folder, new output filename, slug and final chapter order. Import its JSON through
+folder, new output filename, slug, first chapter order and final chapter order. Import its JSON through
 “Nhập truyện từ a01”; review title, ID, range, cover state and create/update action,
 then publish. The original a01 repository remains unchanged.
 

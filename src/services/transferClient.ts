@@ -27,6 +27,14 @@ export async function saveTransfer(owner: string, attempt: TransferAttempt) {
 }
 export const clearTransfer = (owner: string) => journal(owner, "clear");
 
+export function validateReceivedNumbers(value: unknown, attempt: TransferAttempt): number[] {
+  const packageNumbers = new Set(attempt.package.chapters.map(chapter => chapter.number));
+  if (!Array.isArray(value) || !value.every(number => Number.isSafeInteger(number) && packageNumbers.has(Number(number)))) {
+    throw new PublisherClientError(0, "UNKNOWN_RESULT", "Trạng thái phiên không hợp lệ");
+  }
+  return value as number[];
+}
+
 function endpoint() {
   const url = (typeof window !== "undefined" && window.__PUBLISHER_API_URL__) || import.meta.env.VITE_PUBLISHER_API_URL || "/api/publisher/publish";
   return url.replace(/\/publish\/?$/, "/transfer");
@@ -52,8 +60,7 @@ export async function sendTransfer(attempt: TransferAttempt, token: string, sign
   }
   const state = await post({ action: "begin", expectedRevision: attempt.expectedRevision, header: { ...transferManifest(attempt.package), manifestChecksum: attempt.package.manifestChecksum } });
   if (state?.result) return result(state.result, attempt);
-  if (!Array.isArray(state?.received) || !state.received.every((n: unknown) => Number.isInteger(n) && Number(n) >= 1 && Number(n) <= attempt.package.chapters.length)) throw new PublisherClientError(0, "UNKNOWN_RESULT", "Trạng thái phiên không hợp lệ");
-  const received = new Set<number>(state.received);
+  const received = new Set<number>(validateReceivedNumbers(state?.received, attempt));
   progress(received.size);
   for (const chapter of attempt.package.chapters) {
     if (signal.aborted) throw new Error("Đã dừng phiên; có thể tiếp tục sau");
