@@ -9,6 +9,10 @@ import { progressStorage, getPersistenceMode } from "../services/storage";
 import { applyTheme } from "../themes/registry";
 import type { ReaderSettings } from "../types/models";
 
+function isSafariBrowser(): boolean {
+  return typeof navigator !== "undefined" && /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
+}
+
 export function ReaderPage() {
   const { bookSlug, chapterSlug } = useParams();
   const navigate = useNavigate();
@@ -51,11 +55,7 @@ export function ReaderPage() {
     if (!book || isNaN(nextNumber) || nextNumber <= 0 || nextNumber > book.totalChapters) return;
     const hasAudio = searchParams.get("audio") === "1";
     const path = `/truyen/${book.slug}/chuong-${nextNumber}${hasAudio ? "?audio=1" : ""}`;
-    if (/^((?!chrome|android).)*safari/i.test(navigator.userAgent)) {
-      window.location.assign(path);
-    } else {
-      navigate(path);
-    }
+    navigate(path);
     setDrawer(false);
   }, [book, navigate, searchParams]);
 
@@ -82,6 +82,23 @@ export function ReaderPage() {
     go(nextNumber);
   }, [forceSave, go]);
 
+  const chapterHref = useCallback((targetNumber: number) => {
+    if (!book) return "#";
+    return `/truyen/${book.slug}/chuong-${targetNumber}${audioActive ? "?audio=1" : ""}`;
+  }, [audioActive, book]);
+
+  const handleRangeLink = useCallback((event: React.MouseEvent<HTMLAnchorElement>, targetNumber: number | undefined, complete: boolean) => {
+    if (!targetNumber || !book) {
+      event.preventDefault();
+      return;
+    }
+    if (complete) chapters.forEach(item => progressStorage.saveChapterStatus(book.id, item.number, "completed"));
+    forceSave();
+    if (!isSafariBrowser()) {
+      event.preventDefault();
+      go(targetNumber);
+    }
+  }, [book, chapters, forceSave, go]);
   // Keyboard navigation shortcuts
   useEffect(() => {
     if (!book || !chapter) return;
@@ -283,6 +300,15 @@ export function ReaderPage() {
       )}
 
       <article className="reading-column" aria-label={`Nội dung ${chapters.length} chương`}>
+        <nav className="reader-range-nav reader-range-nav-top" aria-label="Chuyển nhóm chương phía trên">
+          <a className={!previousNumber ? "disabled" : ""} aria-disabled={!previousNumber} href={previousNumber ? chapterHref(previousNumber) : undefined} onClick={event => handleRangeLink(event, previousNumber, false)}>
+            ← <span>{settings.chaptersPerPage > 1 ? `${settings.chaptersPerPage} chương trước` : "Chương trước"}</span>
+          </a>
+          <button onClick={() => setDrawer(true)}>☷ <span>Mục lục</span></button>
+          <a className={!nextNumber ? "disabled" : ""} aria-disabled={!nextNumber} href={nextNumber ? chapterHref(nextNumber) : undefined} onClick={event => handleRangeLink(event, nextNumber, true)}>
+            <span>{settings.chaptersPerPage > 1 ? `${settings.chaptersPerPage} chương sau` : "Chương sau"}</span> →
+          </a>
+        </nav>
         {chapters.map((displayedChapter, chapterIndex) => (
           <section
             className="reader-chapter-block"
@@ -334,15 +360,15 @@ export function ReaderPage() {
           <span>ĐÃ HIỂN THỊ ĐẾN CHƯƠNG {chapters[chapters.length - 1].number}</span>
           <h2>{chapters.length > 1 ? `${chapters.length} chương` : chapter.title}</h2>
           <p>Tiến độ đọc đã được lưu tự động.</p>
-          <div className="end-actions">
-            <button disabled={!previousNumber} onClick={() => previousNumber && goWithoutComplete(previousNumber)}>
+          <nav className="end-actions reader-range-nav" aria-label="Chuyển nhóm chương phía dưới">
+            <a className={!previousNumber ? "disabled" : ""} aria-disabled={!previousNumber} href={previousNumber ? chapterHref(previousNumber) : undefined} onClick={event => handleRangeLink(event, previousNumber, false)}>
               ← <span>{settings.chaptersPerPage > 1 ? `${settings.chaptersPerPage} chương trước` : "Chương trước"}</span>
-            </button>
+            </a>
             <button onClick={() => setDrawer(true)}>☷ <span>Mục lục</span></button>
-            <button disabled={!nextNumber} onClick={() => nextNumber && goWithComplete(nextNumber)}>
+            <a className={!nextNumber ? "disabled" : ""} aria-disabled={!nextNumber} href={nextNumber ? chapterHref(nextNumber) : undefined} onClick={event => handleRangeLink(event, nextNumber, true)}>
               <span>{settings.chaptersPerPage > 1 ? `${settings.chaptersPerPage} chương sau` : "Chương sau"}</span> →
-            </button>
-          </div>
+            </a>
+          </nav>
         </section>
       </article>
       {audioActive && chapter.audio && (
@@ -394,15 +420,11 @@ export function ReaderPage() {
         </div>
       )}
 
-      <div className="mobile-chapter-nav">
-        <button disabled={!previousNumber} onClick={() => previousNumber && goWithoutComplete(previousNumber)}>
-          ←
-        </button>
+      <nav className="mobile-chapter-nav" aria-label="Chuyển nhóm chương trên thiết bị di động">
+        <a className={!previousNumber ? "disabled" : ""} aria-disabled={!previousNumber} href={previousNumber ? chapterHref(previousNumber) : undefined} onClick={event => handleRangeLink(event, previousNumber, false)}>←</a>
         <button onClick={() => setDrawer(true)}>Chương {number}⌄</button>
-        <button disabled={!nextNumber} onClick={() => nextNumber && goWithComplete(nextNumber)}>
-          →
-        </button>
-      </div>
+        <a className={!nextNumber ? "disabled" : ""} aria-disabled={!nextNumber} href={nextNumber ? chapterHref(nextNumber) : undefined} onClick={event => handleRangeLink(event, nextNumber, true)}>→</a>
+      </nav>
     </main>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { progressStorage } from "../services/storage";
 import type { Book, Chapter } from "../types/models";
 
@@ -27,7 +27,7 @@ interface UseReadingPositionProps {
 export function useReadingPosition({ book, chapter, chapters, restoringRef, setProgressPercent }: UseReadingPositionProps) {
   const lastSavedTime = useRef(0);
   const activeRef = useRef(true);
-  const displayedChapters = chapters?.length ? chapters : chapter ? [chapter] : [];
+  const displayedChapters = useMemo(() => chapters?.length ? chapters : chapter ? [chapter] : [], [chapter, chapters]);
   const rangeKey = displayedChapters.map(item => item.number).join(",");
 
   const saveProgress = useCallback((force = false) => {
@@ -137,7 +137,7 @@ export function useReadingPosition({ book, chapter, chapters, restoringRef, setP
       }, 100);
     }));
     return () => { activeRef.current = false; };
-  }, [book, rangeKey, restoringRef, saveProgress, setProgressPercent]);
+  }, [book, displayedChapters, rangeKey, restoringRef, saveProgress, setProgressPercent]);
 
   useEffect(() => {
     if (!book || displayedChapters.length === 0) return;
@@ -149,7 +149,7 @@ export function useReadingPosition({ book, chapter, chapters, restoringRef, setP
     };
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
-  }, [book, rangeKey, saveProgress]);
+  }, [book, displayedChapters.length, rangeKey, saveProgress]);
 
   useEffect(() => {
     const handleLeave = () => saveProgress(true);
