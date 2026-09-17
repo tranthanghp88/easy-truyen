@@ -61,6 +61,22 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
       ? `local:${target.userId}:${target.datasetId}`
       : target?.kind || "loading";
 
+  const isScopeLoading =
+    scopeState.status === "loading" ||
+    (scopeState.status === "ready" && scopeState.identity !== targetIdentity);
+
+  useEffect(() => {
+    if (!isScopeLoading) return;
+    const startupTimeoutId = window.setTimeout(() => {
+      lastErrorIdentityRef.current = targetIdentity;
+      setScopeState({
+        status: "error",
+        message: "Safari không thể hoàn tất việc mở phiên đăng nhập. Dữ liệu trên thiết bị vẫn được giữ nguyên."
+      });
+    }, 8000);
+    return () => window.clearTimeout(startupTimeoutId);
+  }, [isScopeLoading, targetIdentity]);
+
   useEffect(() => {
     if (!target) return;
     if (lastAttemptedIdentityRef.current === targetIdentity && scopeStatusRef.current === "ready") {
@@ -139,8 +155,8 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
     };
   }, [target, targetIdentity, retryNonce]);
 
-  if (scopeState.status === "loading" || scopeState.status === "ready" && scopeState.identity !== targetIdentity) {
-    return <main className="loading-page"><p>Đang tải dữ liệu tài khoản…</p></main>;
+  if (isScopeLoading) {
+    return <main className="loading-page"><p>Đang tải dữ liệu tài khoản…</p><small>Bản sửa Safari 2</small></main>;
   }
 
   if (scopeState.status === "error") {

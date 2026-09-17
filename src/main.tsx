@@ -7,6 +7,10 @@ import "./styles/production.css";
 
 import { sanitizeError } from "./components/ErrorBoundary";
 
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) window.location.reload();
+});
+
 if (import.meta.env.DEV) {
   void import("./testing/e2eSyncBridge").then(({ installE2eSyncBridge }) => installE2eSyncBridge());
 }
