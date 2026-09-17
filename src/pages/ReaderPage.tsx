@@ -9,10 +9,6 @@ import { progressStorage, getPersistenceMode } from "../services/storage";
 import { applyTheme } from "../themes/registry";
 import type { ReaderSettings } from "../types/models";
 
-function isSafariBrowser(): boolean {
-  return typeof navigator !== "undefined" && /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
-}
-
 export function ReaderPage() {
   const { bookSlug, chapterSlug } = useParams();
   const navigate = useNavigate();
@@ -94,10 +90,8 @@ export function ReaderPage() {
     }
     if (complete) chapters.forEach(item => progressStorage.saveChapterStatus(book.id, item.number, "completed"));
     forceSave();
-    if (!isSafariBrowser()) {
-      event.preventDefault();
-      go(targetNumber);
-    }
+    event.preventDefault();
+    go(targetNumber);
   }, [book, chapters, forceSave, go]);
   // Keyboard navigation shortcuts
   useEffect(() => {
