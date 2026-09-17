@@ -1017,7 +1017,14 @@ export async function recoverMigrationHandoffs(): Promise<void> {
     if (Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).some((key) => key?.startsWith("novel-reader:durable-writes:"))) throw new Error("Recovery requires an exclusive browser lock");
     return;
   }
-  await navigator.locks.request("novel-reader:anonymous-migration", () => recoverDurableWrites(undefined, true));
+  await navigator.locks.request(
+    "novel-reader:anonymous-migration",
+    { ifAvailable: true },
+    (lock) => {
+      if (!lock) return;
+      recoverDurableWrites(undefined, true);
+    }
+  );
 }
 
 export async function resumePendingMigration(

@@ -116,9 +116,16 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
     let activeSubscription = true;
 
+    // Safari can leave IndexedDB-backed session reads pending indefinitely.
+    // Fall back to anonymous mode so the library remains usable; a late session still restores the account.
+    const sessionTimeoutId = window.setTimeout(() => {
+      if (!activeSubscription) return;
+      safeUpdate(() => setStatus((current) => current === 'initializing' ? 'anonymous' : current));
+    }, 7000);
     // Fetch initial session once
     supabase.auth.getSession()
       .then(({ data: { session: initialSession } }) => {
+        window.clearTimeout(sessionTimeoutId);
         if (!activeSubscription) return;
         prevUserIdRef.current = initialSession?.user?.id || null;
         safeUpdate(() => {
@@ -133,6 +140,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         });
       })
       .catch((err) => {
+        window.clearTimeout(sessionTimeoutId);
         if (!activeSubscription) return;
         // Do not leak raw errors to console in production
         safeUpdate(() => {
@@ -180,6 +188,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     });
 
     return () => {
+      window.clearTimeout(sessionTimeoutId);
       activeSubscription = false;
       isMounted.current = false;
       subscription.unsubscribe();

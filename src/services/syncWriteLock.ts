@@ -19,9 +19,15 @@ export async function acquireWriteLock<T>(
     navigator.locks &&
     typeof navigator.locks.request === "function"
   ) {
-    return navigator.locks.request(lockName, async () => {
-      return await callback();
-    });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), LOCK_TIMEOUT_MS);
+    try {
+      return await navigator.locks.request(lockName, { signal: controller.signal }, async () => {
+        return await callback();
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
 
   // Fallback to localStorage Write Lease

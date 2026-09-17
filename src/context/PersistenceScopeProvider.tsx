@@ -71,6 +71,14 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
     }
 
     let active = true;
+    const initializationTimeoutId = window.setTimeout(() => {
+      if (!active) return;
+      lastErrorIdentityRef.current = targetIdentity;
+      setScopeState({
+        status: "error",
+        message: "Safari mất quá nhiều thời gian để mở dữ liệu tài khoản. Vui lòng thử lại; dữ liệu hiện có vẫn được giữ nguyên."
+      });
+    }, 12000);
     const initialize = async () => {
     try {
       await recoverMigrationHandoffs();
@@ -100,6 +108,7 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
       window.dispatchEvent(new Event("novel-history"));
       window.dispatchEvent(new Event("novel-bookmarks-update"));
       window.dispatchEvent(new Event("novel-theme"));
+      window.clearTimeout(initializationTimeoutId);
       queueMicrotask(() => {
         if (!active) return;
         lastAttemptedIdentityRef.current = targetIdentity;
@@ -114,6 +123,7 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
         });
       });
     } catch {
+      window.clearTimeout(initializationTimeoutId);
       queueMicrotask(() => {
         if (active) {
           lastErrorIdentityRef.current = targetIdentity;
@@ -123,7 +133,10 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
     }
     };
     void initialize();
-    return () => { active = false; };
+    return () => {
+      active = false;
+      window.clearTimeout(initializationTimeoutId);
+    };
   }, [target, targetIdentity, retryNonce]);
 
   if (scopeState.status === "loading" || scopeState.status === "ready" && scopeState.identity !== targetIdentity) {
