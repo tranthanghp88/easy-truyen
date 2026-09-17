@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { AudioPlayer } from "../components/AudioPlayer";
 import { ChapterDrawer } from "../components/ChapterDrawer";
 import { useSpeechReader } from "../components/SpeechReaderProvider";
-import { useBook, useChapter, useAdjacentChapters } from "../hooks/useNovelData";
+import { useBook, useChapterRange } from "../hooks/useNovelData";
 import { useReadingPosition } from "../hooks/useReadingPosition";
 import { progressStorage, getPersistenceMode } from "../services/storage";
 import { applyTheme } from "../themes/registry";
@@ -16,12 +16,20 @@ export function ReaderPage() {
 
   const { book, isLoading: bookLoading, error: bookError } = useBook(bookSlug);
   const number = Number(chapterSlug?.replace("chuong-", ""));
-  const { chapter, isLoading: chapterLoading, error: chapterError } = useChapter(book?.id, number);
-  const { prev, next, error: adjacentError } = useAdjacentChapters(book?.id, number);
-
   const [drawer, setDrawer] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<ReaderSettings>(() => progressStorage.getSettings());
+  const { chapters, isLoading: chapterLoading, error: chapterError } = useChapterRange(
+    book?.id,
+    number,
+    settings.chaptersPerPage,
+    book?.totalChapters
+  );
+  const chapter = chapters[0];
+  const previousNumber = number > 1 ? Math.max(1, number - settings.chaptersPerPage) : undefined;
+  const nextNumber = book && number + settings.chaptersPerPage <= book.totalChapters
+    ? number + settings.chaptersPerPage
+    : undefined;
   const speech = useSpeechReader();
 
   const restoringRef = useRef(true);
@@ -43,26 +51,31 @@ export function ReaderPage() {
     if (!book || isNaN(nextNumber) || nextNumber <= 0 || nextNumber > book.totalChapters) return;
     const hasAudio = searchParams.get("audio") === "1";
     const path = `/truyen/${book.slug}/chuong-${nextNumber}${hasAudio ? "?audio=1" : ""}`;
-    navigate(path);
+    if (/^((?!chrome|android).)*safari/i.test(navigator.userAgent)) {
+      window.location.assign(path);
+    } else {
+      navigate(path);
+    }
     setDrawer(false);
   }, [book, navigate, searchParams]);
 
   const { forceSave } = useReadingPosition({
     book,
     chapter,
+    chapters,
     restoringRef,
     setProgressPercent
   });
 
   const goWithComplete = useCallback((nextNumber: number) => {
     if (!book) return;
-    // Mark current chapter completed when moving to next chapter explicitly
+    // Mark every displayed chapter completed when moving to the next range explicitly
     if (chapter) {
-      progressStorage.saveChapterStatus(book.id, chapter.number, "completed");
+      chapters.forEach(item => progressStorage.saveChapterStatus(book.id, item.number, "completed"));
     }
     forceSave();
     go(nextNumber);
-  }, [book, chapter, forceSave, go]);
+  }, [book, chapter, chapters, forceSave, go]);
 
   const goWithoutComplete = useCallback((nextNumber: number) => {
     forceSave();
@@ -101,7 +114,7 @@ export function ReaderPage() {
         const success = progressStorage.addBookmark({
           id: crypto.randomUUID(),
           bookId: book.id,
-          chapterNumber: chapter.number,
+          chapterNumber: currentSaved?.chapterNumber ?? chapter.number,
           paragraphIndex: pIndex,
           createdAt: new Date().toISOString()
         });
@@ -113,17 +126,17 @@ export function ReaderPage() {
       if (e.altKey) {
         if (e.key === "ArrowLeft") {
           e.preventDefault();
-          if (prev) goWithoutComplete(prev.number);
+          if (previousNumber) goWithoutComplete(previousNumber);
         } else if (e.key === "ArrowRight") {
           e.preventDefault();
-          if (next) goWithComplete(next.number);
+          if (nextNumber) goWithComplete(nextNumber);
         }
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [book, chapter, prev, next, goWithComplete, goWithoutComplete]);
+  }, [book, chapter, previousNumber, nextNumber, goWithComplete, goWithoutComplete]);
 
   // Apply and synchronize theme preference
   useEffect(() => {
@@ -150,7 +163,7 @@ export function ReaderPage() {
   };
 
   // Render proper loading and error states to prevent chớp 404
-  if (bookLoading || (chapterLoading && !chapter)) {
+  if (bookLoading || (chapterLoading && chapters.length === 0)) {
     return <main className="loading-page">Đang tải nội dung chương…</main>;
   }
 
@@ -178,19 +191,6 @@ export function ReaderPage() {
     );
   }
 
-  if (adjacentError) {
-    return (
-      <main className="loading-page">
-        <h1>Lỗi nạp mục lục</h1>
-        <p>{adjacentError.message}</p>
-        <div style={{ display: "flex", gap: "15px", marginTop: "15px" }}>
-          <Link to={`/truyen/${book.slug}`} style={{ color: "var(--accent)", textDecoration: "underline" }}>Về chi tiết truyện</Link>
-          <span>·</span>
-          <Link to="/" style={{ color: "var(--accent)", textDecoration: "underline" }}>Về thư viện</Link>
-        </div>
-      </main>
-    );
-  }
 
   const playerPrefs = progressStorage.getPlayerSettings();
   const initialAudio = audio?.chapterNumber === number ? audio : {
@@ -237,7 +237,7 @@ export function ReaderPage() {
         <Link className="reader-brand" to="/">E</Link>
         <Link className="reader-book" to={`/truyen/${book.slug}`} aria-label={`Về menu truyện ${book.title}`}>
           <span>{book.title.toUpperCase()}</span>
-          <strong>Chương {number} · {chapter.title}</strong>
+          <strong>{chapters.length > 1 ? `Chương ${number}–${chapters[chapters.length - 1].number}` : `Chương ${number} · ${chapter.title}`}</strong>
         </Link>
         <div className="reader-tools">
           <button
@@ -247,7 +247,7 @@ export function ReaderPage() {
               const success = progressStorage.addBookmark({
                 id: crypto.randomUUID(),
                 bookId: book.id,
-                chapterNumber: chapter.number,
+                chapterNumber: currentSaved?.chapterNumber ?? chapter.number,
                 paragraphIndex: pIndex,
                 createdAt: new Date().toISOString()
               });
@@ -282,58 +282,69 @@ export function ReaderPage() {
         />
       )}
 
-      <article className="reading-column" data-reader-chapter={number}>
-        <div className="chapter-heading">
-          <span>CHƯƠNG {number}</span>
-          <h1>{chapter.title}</h1>
-          <p>Thời gian đọc ước tính · {Math.max(4, Math.round(chapter.content.join(" ").length / 900))} phút</p>
-          {chapter.audio && !audioActive && (
-            <button className="listen-chapter" onClick={() => setAudioActive(true)}>
-              ▷ Nghe chương này
-            </button>
-          )}
-          {speech.supported ? (
-            <button
-              className="listen-chapter speech-listen-button"
-              onClick={() => speech.start({
-                book,
-                chapter,
-                paragraphIndex: progressStorage.getSpeech(book.id)?.chapterNumber === chapter.number
-                  ? progressStorage.getSpeech(book.id)?.paragraphIndex
-                  : 0
-              })}
-            >
-              ◖))) {progressStorage.getSpeech(book.id)?.chapterNumber === chapter.number ? "Tiếp tục bằng giọng thiết bị" : "Đọc bằng giọng thiết bị"}
-            </button>
-          ) : (
-            <p className="speech-unavailable">Trình duyệt này không hỗ trợ giọng đọc của thiết bị.</p>
-          )}
-        </div>
+      <article className="reading-column" aria-label={`Nội dung ${chapters.length} chương`}>
+        {chapters.map((displayedChapter, chapterIndex) => (
+          <section
+            className="reader-chapter-block"
+            data-reader-chapter={displayedChapter.number}
+            key={displayedChapter.id}
+          >
+            <div className="chapter-heading">
+              <span>CHƯƠNG {displayedChapter.number}</span>
+              {chapterIndex === 0 ? <h1>{displayedChapter.title}</h1> : <h2>{displayedChapter.title}</h2>}
+              <p>Thời gian đọc ước tính · {Math.max(4, Math.round(displayedChapter.content.join(" ").length / 900))} phút</p>
+              {chapterIndex === 0 && displayedChapter.audio && !audioActive && (
+                <button className="listen-chapter" onClick={() => setAudioActive(true)}>
+                  ▷ Nghe chương này
+                </button>
+              )}
+              {speech.supported ? (
+                <button
+                  className="listen-chapter speech-listen-button"
+                  onClick={() => speech.start({
+                    book,
+                    chapter: displayedChapter,
+                    paragraphIndex: progressStorage.getSpeech(book.id)?.chapterNumber === displayedChapter.number
+                      ? progressStorage.getSpeech(book.id)?.paragraphIndex
+                      : 0
+                  })}
+                >
+                  ◖))) {progressStorage.getSpeech(book.id)?.chapterNumber === displayedChapter.number ? "Tiếp tục bằng giọng thiết bị" : "Đọc bằng giọng thiết bị"}
+                </button>
+              ) : chapterIndex === 0 ? (
+                <p className="speech-unavailable">Trình duyệt này không hỗ trợ giọng đọc của thiết bị.</p>
+              ) : null}
+            </div>
 
-        <div className="story-text">
-          {chapter.content.map((p, i) => (
-            <p className={`${i === 0 ? "dropcap" : ""} ${speech.chapter?.id === chapter.id && speech.paragraphIndex === i ? "speech-current" : ""}`} key={i} data-paragraph-index={i}>
-              {p}
-            </p>
-          ))}
-        </div>
+            <div className="story-text">
+              {displayedChapter.content.map((paragraph, paragraphIndex) => (
+                <p
+                  className={`${paragraphIndex === 0 ? "dropcap" : ""} ${speech.chapter?.id === displayedChapter.id && speech.paragraphIndex === paragraphIndex ? "speech-current" : ""}`}
+                  key={paragraphIndex}
+                  data-paragraph-index={paragraphIndex}
+                >
+                  {paragraph}
+                </p>
+              ))}
+            </div>
+          </section>
+        ))}
 
         <section className="chapter-end">
-          <span>HẾT CHƯƠNG {number}</span>
-          <h2>{chapter.title}</h2>
+          <span>ĐÃ HIỂN THỊ ĐẾN CHƯƠNG {chapters[chapters.length - 1].number}</span>
+          <h2>{chapters.length > 1 ? `${chapters.length} chương` : chapter.title}</h2>
           <p>Tiến độ đọc đã được lưu tự động.</p>
           <div className="end-actions">
-            <button disabled={!prev} onClick={() => prev && goWithoutComplete(prev.number)}>
-              ← <span>Chương trước</span>
+            <button disabled={!previousNumber} onClick={() => previousNumber && goWithoutComplete(previousNumber)}>
+              ← <span>{settings.chaptersPerPage > 1 ? `${settings.chaptersPerPage} chương trước` : "Chương trước"}</span>
             </button>
             <button onClick={() => setDrawer(true)}>☷ <span>Mục lục</span></button>
-            <button disabled={!next} onClick={() => next && goWithComplete(next.number)}>
-              <span>Chương sau</span> →
+            <button disabled={!nextNumber} onClick={() => nextNumber && goWithComplete(nextNumber)}>
+              <span>{settings.chaptersPerPage > 1 ? `${settings.chaptersPerPage} chương sau` : "Chương sau"}</span> →
             </button>
           </div>
         </section>
       </article>
-
       {audioActive && chapter.audio && (
         <AudioPlayer
           key={chapter.id}
@@ -342,10 +353,10 @@ export function ReaderPage() {
           initial={initialAudio}
           onClose={() => setAudioActive(false)}
           onEnded={() => {
-            if (next) go(next.number);
+            if (nextNumber) go(nextNumber);
           }}
-          onPrev={prev ? () => go(prev.number) : undefined}
-          onNext={next ? () => go(next.number) : undefined}
+          onPrev={previousNumber ? () => go(previousNumber) : undefined}
+          onNext={nextNumber ? () => go(nextNumber) : undefined}
         />
       )}
 
@@ -384,11 +395,11 @@ export function ReaderPage() {
       )}
 
       <div className="mobile-chapter-nav">
-        <button disabled={!prev} onClick={() => prev && goWithoutComplete(prev.number)}>
+        <button disabled={!previousNumber} onClick={() => previousNumber && goWithoutComplete(previousNumber)}>
           ←
         </button>
         <button onClick={() => setDrawer(true)}>Chương {number}⌄</button>
-        <button disabled={!next} onClick={() => next && goWithComplete(next.number)}>
+        <button disabled={!nextNumber} onClick={() => nextNumber && goWithComplete(nextNumber)}>
           →
         </button>
       </div>
@@ -402,6 +413,13 @@ interface ReaderSettingsPanelProps {
 }
 
 function ReaderSettingsPanel({ settings, update }: ReaderSettingsPanelProps) {
+  const [customCount, setCustomCount] = useState(String(settings.chaptersPerPage));
+  const isCustom = settings.chaptersPerPage !== 1 && settings.chaptersPerPage !== 5;
+  const applyCustomCount = () => {
+    const value = Number(customCount);
+    if (Number.isInteger(value) && value >= 1 && value <= 50) update({ chaptersPerPage: value });
+    else setCustomCount(String(settings.chaptersPerPage));
+  };
   return (
     <div className="reader-settings-panel">
       <span>GIAO DIỆN ĐỌC</span>
@@ -432,6 +450,30 @@ function ReaderSettingsPanel({ settings, update }: ReaderSettingsPanelProps) {
           <b>{settings.width}</b>
           <button onClick={() => update({ width: Math.min(920, settings.width + 40) })}>+</button>
         </span>
+      </div>
+      <div className="chapter-count-setting">
+        <span>Số chương hiển thị</span>
+        <div className="chapter-count-options" role="group" aria-label="Số chương hiển thị trên một trang">
+          <button className={settings.chaptersPerPage === 1 ? "active" : ""} onClick={() => { setCustomCount("1"); update({ chaptersPerPage: 1 }); }}>1 chương</button>
+          <button className={settings.chaptersPerPage === 5 ? "active" : ""} onClick={() => { setCustomCount("5"); update({ chaptersPerPage: 5 }); }}>5 chương</button>
+          <button className={isCustom ? "active" : ""} onClick={() => { const value = isCustom ? Math.max(2, Number(customCount) || 10) : 10; setCustomCount(String(value)); update({ chaptersPerPage: value }); }}>Tùy chọn</button>
+        </div>
+        {isCustom && (
+          <label className="chapter-count-custom">
+            <span>Nhập từ 1 đến 50</span>
+            <input
+              type="number"
+              min="1"
+              max="50"
+              inputMode="numeric"
+              value={customCount}
+              onChange={event => setCustomCount(event.target.value)}
+              onBlur={applyCustomCount}
+              onKeyDown={event => { if (event.key === "Enter") applyCustomCount(); }}
+              aria-label="Số chương tùy chọn"
+            />
+          </label>
+        )}
       </div>
     </div>
   );

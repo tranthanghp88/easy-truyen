@@ -220,6 +220,26 @@ test("Theme preference migration and whitelist", () => {
   assert.equal(progressStorage.getThemeId(), "light");
 });
 
+test("Reader chapter count defaults legacy settings and validates custom ranges", () => {
+  mockLocalStorage.clear();
+  mockLocalStorage.setItem("novel-reader:reader-settings:v1", JSON.stringify({
+    theme: "warm",
+    fontSize: 19,
+    width: 730
+  }));
+  assert.equal(progressStorage.getSettings().chaptersPerPage, 1);
+
+  assert.equal(progressStorage.saveSettings({ theme: "warm", fontSize: 19, width: 730, chaptersPerPage: 12 }), true);
+  assert.equal(progressStorage.getSettings().chaptersPerPage, 12);
+
+  mockLocalStorage.setItem("novel-reader:reader-settings:v1", JSON.stringify({
+    theme: "warm",
+    fontSize: 19,
+    width: 730,
+    chaptersPerPage: 51
+  }));
+  assert.equal(progressStorage.getSettings().chaptersPerPage, 1);
+});
 test("Device speech progress is stored independently by paragraph", () => {
   mockLocalStorage.clear();
   const saved = progressStorage.saveSpeech({

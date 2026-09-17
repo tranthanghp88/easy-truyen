@@ -2,22 +2,16 @@ import { useEffect, useRef, useCallback } from "react";
 import { progressStorage } from "../services/storage";
 import type { Book, Chapter } from "../types/models";
 
-// Fingerprint builder (normalized 120 characters)
 export function getParagraphFingerprint(text: string): string {
-  const normalized = text
-    .trim()
-    .replace(/\s+/g, " ")
-    .toLowerCase();
-  return normalized.slice(0, 120);
+  return text.trim().replace(/\s+/g, " ").toLowerCase().slice(0, 120);
 }
 
-// Absolute offset top helper
 export function getAbsoluteOffsetTop(el: HTMLElement): number {
   let top = 0;
-  let curr = el;
+  let curr: HTMLElement | null = el;
   while (curr) {
     top += curr.offsetTop;
-    curr = curr.offsetParent as HTMLElement;
+    curr = curr.offsetParent as HTMLElement | null;
   }
   return top;
 }
@@ -25,239 +19,144 @@ export function getAbsoluteOffsetTop(el: HTMLElement): number {
 interface UseReadingPositionProps {
   book?: Book;
   chapter?: Chapter;
+  chapters?: Chapter[];
   restoringRef: React.MutableRefObject<boolean>;
   setProgressPercent: (percent: number) => void;
 }
 
-export function useReadingPosition({
-  book,
-  chapter,
-  restoringRef,
-  setProgressPercent
-}: UseReadingPositionProps) {
-  const lastSavedTime = useRef<number>(0);
-  const activeRef = useRef<boolean>(true);
+export function useReadingPosition({ book, chapter, chapters, restoringRef, setProgressPercent }: UseReadingPositionProps) {
+  const lastSavedTime = useRef(0);
+  const activeRef = useRef(true);
+  const displayedChapters = chapters?.length ? chapters : chapter ? [chapter] : [];
+  const rangeKey = displayedChapters.map(item => item.number).join(",");
 
-  // Throttled save function
   const saveProgress = useCallback((force = false) => {
-    if (!book || !chapter || restoringRef.current) return;
+    if (!book || displayedChapters.length === 0 || restoringRef.current) return;
     const now = Date.now();
-
-    // Throttle: 2 seconds limit, unless forced
     if (!force && now - lastSavedTime.current < 2000) return;
 
-    const paragraphs = document.querySelectorAll(".story-text [data-paragraph-index]");
-    if (paragraphs.length === 0) return;
-
+    const blocks = Array.from(document.querySelectorAll<HTMLElement>(".reader-chapter-block[data-reader-chapter]"));
+    if (blocks.length === 0) return;
     const scrollY = window.scrollY;
-    const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
-    const percent = maxScroll > 0 ? Math.min(100, Math.max(0, scrollY / maxScroll * 100)) : 0;
+    const readingLine = scrollY + 80;
+    let activeBlock = blocks[0];
+    for (const block of blocks) {
+      if (getAbsoluteOffsetTop(block) <= readingLine) activeBlock = block;
+      else break;
+    }
+
+    const activeNumber = Number(activeBlock.dataset.readerChapter);
+    const activeChapter = displayedChapters.find(item => item.number === activeNumber) ?? displayedChapters[0];
+    const paragraphs = Array.from(activeBlock.querySelectorAll<HTMLElement>(".story-text [data-paragraph-index]"));
+    if (paragraphs.length === 0) return;
 
     let activeIndex = 0;
     let activeOffset = 0;
-    const headerHeight = 80;
-
-    for (let i = 0; i < paragraphs.length; i++) {
-      const p = paragraphs[i] as HTMLElement;
-      const top = getAbsoluteOffsetTop(p);
-      const height = p.offsetHeight || 1;
-
-      if (top <= scrollY + headerHeight) {
-        activeIndex = i;
-        // Calculate offset ratio inside the block (0..1)
-        activeOffset = Math.min(1, Math.max(0, (scrollY + headerHeight - top) / height));
-      } else {
-        break;
-      }
+    for (let index = 0; index < paragraphs.length; index++) {
+      const paragraph = paragraphs[index];
+      const top = getAbsoluteOffsetTop(paragraph);
+      const height = paragraph.offsetHeight || 1;
+      if (top <= readingLine) {
+        activeIndex = index;
+        activeOffset = Math.min(1, Math.max(0, (readingLine - top) / height));
+      } else break;
     }
 
-    const activeEl = paragraphs[activeIndex] as HTMLElement;
-    const text = activeEl.innerText || activeEl.textContent || "";
-    const fingerprint = getParagraphFingerprint(text);
-
+    const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+    const percent = maxScroll > 0 ? Math.min(100, Math.max(0, scrollY / maxScroll * 100)) : 0;
+    const text = paragraphs[activeIndex].innerText || paragraphs[activeIndex].textContent || "";
     setProgressPercent(percent);
-
     progressStorage.saveReading({
       bookId: book.id,
-      chapterNumber: chapter.number,
+      chapterNumber: activeChapter.number,
       paragraphIndex: activeIndex,
       paragraphOffset: activeOffset,
-      paragraphFingerprint: fingerprint,
+      paragraphFingerprint: getParagraphFingerprint(text),
       progressPercent: percent,
       updatedAt: new Date().toISOString()
     });
-
     progressStorage.addHistory({
       bookId: book.id,
       bookTitle: book.title,
       bookCover: book.cover,
       bookAuthor: book.author,
-      chapterNumber: chapter.number,
+      chapterNumber: activeChapter.number,
       progressPercent: percent
     });
-
-    // Mark chapter status
-    if (percent >= 90) {
-      progressStorage.saveChapterStatus(book.id, chapter.number, "completed");
-    } else {
-      progressStorage.saveChapterStatus(book.id, chapter.number, "reading");
-    }
-
+    progressStorage.saveChapterStatus(book.id, activeChapter.number, percent >= 90 && activeChapter === displayedChapters.at(-1) ? "completed" : "reading");
     lastSavedTime.current = now;
-  }, [book, chapter, restoringRef, setProgressPercent]);
+  }, [book, displayedChapters, restoringRef, setProgressPercent]);
 
-  // Restore scroll position
   useEffect(() => {
-    if (!book || !chapter) return;
+    if (!book || displayedChapters.length === 0) return;
     activeRef.current = true;
     restoringRef.current = true;
-
-    // Set chapter status to reading when opened
-    progressStorage.saveChapterStatus(book.id, chapter.number, "reading");
-
-    const initialSaved = progressStorage.getReading(book.id);
-    const initialPercent = (initialSaved && initialSaved.chapterNumber === chapter.number) ? initialSaved.progressPercent : 0;
-
-    // Add history entry
+    const firstChapter = displayedChapters[0];
+    progressStorage.saveChapterStatus(book.id, firstChapter.number, "reading");
+    const saved = progressStorage.getReading(book.id);
+    const restoreChapter = saved && displayedChapters.some(item => item.number === saved.chapterNumber)
+      ? saved.chapterNumber
+      : firstChapter.number;
     progressStorage.addHistory({
       bookId: book.id,
       bookTitle: book.title,
       bookCover: book.cover,
       bookAuthor: book.author,
-      chapterNumber: chapter.number,
-      progressPercent: initialPercent
+      chapterNumber: restoreChapter,
+      progressPercent: saved?.chapterNumber === restoreChapter ? saved.progressPercent : 0
     });
 
-    // Wait 2 requestAnimationFrame cycles for layout stabilization
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (!activeRef.current) return;
-
-        const saved = progressStorage.getReading(book.id);
-        const paragraphs = document.querySelectorAll(".story-text [data-paragraph-index]");
-
-        if (saved && saved.chapterNumber === chapter.number && paragraphs.length > 0) {
-          let targetIndex = -1;
-          const headerHeight = 80;
-
-          // 1. Try restoring by fingerprint match
-          if (saved.paragraphFingerprint && saved.paragraphIndex !== undefined) {
-            const savedIndex = saved.paragraphIndex;
-            // Check original index
-            if (savedIndex < paragraphs.length) {
-              const p = paragraphs[savedIndex] as HTMLElement;
-              const fp = getParagraphFingerprint(p.innerText || p.textContent || "");
-              if (fp === saved.paragraphFingerprint) {
-                targetIndex = savedIndex;
-              }
-            }
-
-            // 2. Scan neighborhood: ± 10 blocks
-            if (targetIndex === -1) {
-              const start = Math.max(0, savedIndex - 10);
-              const end = Math.min(paragraphs.length - 1, savedIndex + 10);
-              for (let i = start; i <= end; i++) {
-                const p = paragraphs[i] as HTMLElement;
-                const fp = getParagraphFingerprint(p.innerText || p.textContent || "");
-                if (fp === saved.paragraphFingerprint) {
-                  targetIndex = i;
-                  break;
-                }
-              }
-            }
-
-            // 3. Scan whole chapter
-            if (targetIndex === -1) {
-              for (let i = 0; i < paragraphs.length; i++) {
-                const p = paragraphs[i] as HTMLElement;
-                const fp = getParagraphFingerprint(p.innerText || p.textContent || "");
-                if (fp === saved.paragraphFingerprint) {
-                  targetIndex = i;
-                  break;
-                }
-              }
-            }
-          } else if (saved.paragraphIndex !== undefined && saved.paragraphIndex < paragraphs.length) {
-            // Index match only (no fingerprint)
-            targetIndex = saved.paragraphIndex;
-          }
-
-          // 4. Restore scroll coordinates
-          if (targetIndex !== -1) {
-            const targetEl = paragraphs[targetIndex] as HTMLElement;
-            const top = getAbsoluteOffsetTop(targetEl);
-            const height = targetEl.offsetHeight || 1;
-            const offsetRatio = saved.paragraphOffset || 0;
-
-            // Calculate final scroll position based on paragraph top + offset ratio within the block
-            const scrollToY = Math.max(0, top + height * offsetRatio - headerHeight);
-            window.scrollTo(0, scrollToY);
-            setProgressPercent(saved.progressPercent);
-          } else {
-            // 5. Fallback: Scroll position based on progressPercent V1
-            const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
-            if (maxScroll > 0) {
-              window.scrollTo(0, maxScroll * (saved.progressPercent / 100));
-            }
-            setProgressPercent(saved.progressPercent);
-          }
-        } else {
-          // New chapter or no saved progress
-          window.scrollTo(0, 0);
-          setProgressPercent(0);
-        }
-
-        // 100ms buffer for font/viewport stabilize
-        setTimeout(() => {
-          if (activeRef.current) {
-            restoringRef.current = false;
-            // Immediate save to capture initial V2 fingerprint structure
-            saveProgress(true);
-          }
-        }, 100);
-      });
-    });
-
-    return () => {
-      activeRef.current = false;
-    };
-  }, [book, chapter, restoringRef, setProgressPercent, saveProgress]);
-
-  // Scroll listener to trigger throttled saves
-  useEffect(() => {
-    if (!book || !chapter) return;
-    let queued = false;
-
-    const onScroll = () => {
-      if (!queued) {
-        queued = true;
-        requestAnimationFrame(() => {
-          queued = false;
-          saveProgress(false);
-        });
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!activeRef.current) return;
+      const current = progressStorage.getReading(book.id);
+      const block = document.querySelector<HTMLElement>(`.reader-chapter-block[data-reader-chapter="${restoreChapter}"]`);
+      const paragraphs = Array.from(block?.querySelectorAll<HTMLElement>(".story-text [data-paragraph-index]") ?? []);
+      let targetIndex = -1;
+      if (current?.chapterNumber === restoreChapter && paragraphs.length > 0) {
+        const savedIndex = current.paragraphIndex ?? 0;
+        if (current.paragraphFingerprint) {
+          const ordered = [savedIndex, ...paragraphs.map((_, index) => index).filter(index => index !== savedIndex)];
+          targetIndex = ordered.find(index => index >= 0 && index < paragraphs.length && getParagraphFingerprint(paragraphs[index].innerText || paragraphs[index].textContent || "") === current.paragraphFingerprint) ?? -1;
+        } else if (savedIndex < paragraphs.length) targetIndex = savedIndex;
       }
-    };
+      if (targetIndex >= 0 && current) {
+        const target = paragraphs[targetIndex];
+        window.scrollTo(0, Math.max(0, getAbsoluteOffsetTop(target) + (target.offsetHeight || 1) * (current.paragraphOffset || 0) - 80));
+        setProgressPercent(current.progressPercent);
+      } else if (block && restoreChapter !== firstChapter.number) {
+        window.scrollTo(0, Math.max(0, getAbsoluteOffsetTop(block) - 80));
+      } else {
+        window.scrollTo(0, 0);
+        setProgressPercent(0);
+      }
+      setTimeout(() => {
+        if (activeRef.current) {
+          restoringRef.current = false;
+          saveProgress(true);
+        }
+      }, 100);
+    }));
+    return () => { activeRef.current = false; };
+  }, [book, rangeKey, restoringRef, saveProgress, setProgressPercent]);
 
+  useEffect(() => {
+    if (!book || displayedChapters.length === 0) return;
+    let queued = false;
+    const onScroll = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; saveProgress(false); });
+    };
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
-  }, [book, chapter, saveProgress]);
+  }, [book, rangeKey, saveProgress]);
 
-  // Force-save triggers on navigation/visibility change
   useEffect(() => {
-    const handleLeave = () => {
-      saveProgress(true);
-    };
-
-    const handleVisibility = () => {
-      if (document.visibilityState === "hidden") {
-        saveProgress(true);
-      }
-    };
-
+    const handleLeave = () => saveProgress(true);
+    const handleVisibility = () => { if (document.visibilityState === "hidden") saveProgress(true); };
     window.addEventListener("pagehide", handleLeave, { passive: true });
     window.addEventListener("beforeunload", handleLeave, { passive: true });
     document.addEventListener("visibilitychange", handleVisibility, { passive: true });
-
     return () => {
       window.removeEventListener("pagehide", handleLeave);
       window.removeEventListener("beforeunload", handleLeave);

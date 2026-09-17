@@ -159,6 +159,43 @@ export function useChapter(bookId?: string, chapterNumber?: number) {
   return { chapter, isLoading, error: error || derivedError };
 }
 
+export function useChapterRange(bookId?: string, startNumber?: number, count = 1, totalChapters?: number) {
+  const validStart = startNumber !== undefined && Number.isInteger(startNumber) && startNumber >= 1;
+  const endNumber = validStart
+    ? Math.min(totalChapters ?? startNumber!, startNumber! + Math.max(1, count) - 1)
+    : 0;
+  const requestKey = `${bookId ?? ""}:${startNumber ?? ""}:${endNumber}`;
+  const [result, setResult] = useState<{ key: string; chapters: Chapter[]; error: Error | null }>({
+    key: "",
+    chapters: [],
+    error: null
+  });
+
+  useEffect(() => {
+    if (!bookId || !validStart || startNumber === undefined) return;
+    let active = true;
+    const numbers = Array.from({ length: endNumber - startNumber + 1 }, (_, index) => startNumber + index);
+    Promise.all(numbers.map(chapterNumber => novelRepository.getChapter(bookId, chapterNumber)))
+      .then(values => {
+        if (!active) return;
+        const loaded = values.filter((value): value is Chapter => Boolean(value));
+        if (loaded.length !== numbers.length) throw new Error("Một hoặc nhiều chương trong khoảng này chưa có nội dung.");
+        setResult({ key: requestKey, chapters: loaded, error: null });
+      })
+      .catch(err => {
+        if (!active) return;
+        setResult({ key: requestKey, chapters: [], error: err instanceof Error ? err : new Error(String(err)) });
+      });
+    return () => { active = false; };
+  }, [bookId, startNumber, endNumber, requestKey, validStart]);
+
+  const isCurrent = result.key === requestKey;
+  return {
+    chapters: isCurrent ? result.chapters : [],
+    isLoading: Boolean(bookId) && validStart && !isCurrent,
+    error: isCurrent ? result.error : null
+  };
+}
 export function useAdjacentChapters(bookId?: string, chapterNumber?: number) {
   const [adjacent, setAdjacent] = useState<{ prev?: ChapterMetadata; next?: ChapterMetadata }>({});
   const [isLoading, setIsLoading] = useState(false);

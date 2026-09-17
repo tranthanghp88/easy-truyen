@@ -88,6 +88,7 @@ export interface ReaderSettings {
   theme: ReaderTheme;
   fontSize: number;
   width: number;
+  chaptersPerPage: number;
 }
 
 export interface PlayerSettings {

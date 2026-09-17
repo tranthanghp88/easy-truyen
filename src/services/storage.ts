@@ -640,18 +640,20 @@ function validateSpeechProgressMap(data: unknown): Record<string, SpeechProgress
 }
 
 function validateReaderSettings(data: unknown): ReaderSettings {
-  const fallback: ReaderSettings = { theme: "light", fontSize: 19, width: 730 };
+  const fallback: ReaderSettings = { theme: "light", fontSize: 19, width: 730, chaptersPerPage: 1 };
   if (!isObject(data)) return fallback;
 
   const theme = data.theme;
   const fontSize = Number(data.fontSize);
   const width = Number(data.width);
+  const chaptersPerPage = data.chaptersPerPage === undefined ? 1 : Number(data.chaptersPerPage);
 
   if (theme !== "light" && theme !== "warm" && theme !== "dark" && theme !== "midnight") return fallback;
   if (isNaN(fontSize) || fontSize < 12 || fontSize > 32) return fallback;
   if (isNaN(width) || width < 400 || width > 1200) return fallback;
+  if (!Number.isInteger(chaptersPerPage) || chaptersPerPage < 1 || chaptersPerPage > 50) return fallback;
 
-  return { theme: theme as "light" | "warm" | "dark" | "midnight", fontSize, width };
+  return { theme: theme as "light" | "warm" | "dark" | "midnight", fontSize, width, chaptersPerPage };
 }
 
 function validatePlayerSettings(data: unknown): PlayerSettings {
