@@ -7,6 +7,7 @@ import {
   type BookManifest
 } from "../utils/validators";
 import { NotFoundError, NetworkError, DataIntegrityError } from "./errors";
+import { normalizeChapterContent } from "../utils/chapterContent";
 
 function joinUrl(base: string, path: string): string {
   const cleanBase = base.endsWith("/") ? base.slice(0, -1) : base;
@@ -179,7 +180,9 @@ export class JsonNovelRepository implements NovelRepository {
         })
         .then(data => {
           const chunk = validateChapterContentChunk(data, chunkNumber, contentChunkSize, totalChapters);
-          return chunk.chapters;
+          return Object.fromEntries(Object.entries(chunk.chapters).map(([number, content]) => [
+            number, normalizeChapterContent(content)
+          ]));
         })
         .catch(err => {
           this.contentPromises.delete(cacheKey); // Allow retry on failure

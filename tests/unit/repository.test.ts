@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { JsonNovelRepository } from "../../src/data/repository.ts";
 import { NotFoundError, NetworkError, SchemaValidationError, DataIntegrityError } from "../../src/data/errors.ts";
 import { progressStorage } from "../../src/services/storage.ts";
+import { normalizeChapterContent } from "../../src/utils/chapterContent.ts";
 import {
   validateLibraryManifest,
   validateBookManifest,
@@ -18,6 +19,16 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const FIXTURES_DIR = path.join(__dirname, "..", "fixtures", "a01-compatible");
 
+test("chapter display model preserves source paragraph and line-break semantics", () => {
+  assert.deepEqual(normalizeChapterContent(["Đoạn 1.\n\nĐoạn 2.\n\nĐoạn 3."]), ["Đoạn 1.", "Đoạn 2.", "Đoạn 3."]);
+  assert.deepEqual(normalizeChapterContent(["Dòng 1\nDòng 2"]), ["Dòng 1", "Dòng 2"]);
+  assert.deepEqual(normalizeChapterContent(["Dòng 1\r\n\r\nDòng 2"]), ["Dòng 1", "Dòng 2"]);
+  assert.deepEqual(normalizeChapterContent(["<p>Đoạn 1.</p><p>Đoạn 2.</p>"]), ["Đoạn 1.", "Đoạn 2."]);
+  assert.deepEqual(normalizeChapterContent(["Đoạn 1.<br><br>Đoạn 2."]), ["Đoạn 1.", "Đoạn 2."]);
+  assert.deepEqual(normalizeChapterContent(["  Unicode tiếng Việt  中文", " giữ  khoảng trắng  "]), [
+    "  Unicode tiếng Việt  中文", " giữ  khoảng trắng  "
+  ]);
+});
 // Helper to read local test fixtures
 function readFixtureFile(relativePath: string): unknown {
   const filePath = path.join(FIXTURES_DIR, relativePath);
