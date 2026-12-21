@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import type { AudioProgress, Book, ReadingProgressV2, Bookmark, SpeechProgress } from "../types/models";
+import type { Book, ReadingProgressV2, Bookmark } from "../types/models";
 import { useChapters } from "../hooks/useNovelData";
 import { progressStorage } from "../services/storage";
 
@@ -7,8 +7,6 @@ interface ChapterDrawerProps {
   book: Book;
   current: number;
   reading?: ReadingProgressV2;
-  audio?: AudioProgress;
-  speech?: SpeechProgress;
   onClose: () => void;
   onNavigate: (n: number) => void;
 }
@@ -17,15 +15,15 @@ export function ChapterDrawer({
   book,
   current,
   reading,
-  audio,
-  speech,
   onClose,
   onNavigate
 }: ChapterDrawerProps) {
   const [tab, setTab] = useState<"catalog" | "bookmarks">("catalog");
   const [query, setQuery] = useState("");
   const limit = 100;
-  const [page, setPage] = useState(() => Math.ceil(current / limit) || 1);
+  const [page, setPage] = useState(() => book.chapterCount !== undefined && book.chapterCount < book.totalChapters
+    ? 1
+    : Math.ceil(current / limit) || 1);
   const [jump, setJump] = useState("");
 
   const offset = (page - 1) * limit;
@@ -98,7 +96,7 @@ export function ChapterDrawer({
           <div>
             <span className="section-kicker">ĐIỀU HƯỚNG</span>
             <h2>{book.title}</h2>
-            <p>{book.totalChapters.toLocaleString("vi-VN")} chương</p>
+            <p>{(book.chapterCount ?? book.totalChapters).toLocaleString("vi-VN")} chương</p>
           </div>
           <button onClick={onClose} aria-label="Đóng">×</button>
         </div>
@@ -175,16 +173,6 @@ export function ChapterDrawer({
                 <span>ĐỌC ĐẾN</span>
                 <strong>Chương {reading?.chapterNumber ?? current}</strong>
               </div>
-              <div>
-                <span>NGHE ĐẾN</span>
-                <strong>
-                  {speech
-                    ? `Chương ${speech.chapterNumber} · đoạn ${speech.paragraphIndex + 1}`
-                    : audio
-                    ? `Chương ${audio.chapterNumber} · ${formatTime(audio.currentTime)}`
-                    : "Chưa nghe"}
-                </strong>
-              </div>
             </div>
 
             <div className="drawer-range">
@@ -236,9 +224,6 @@ export function ChapterDrawer({
                             : "Chưa đọc"}
                         </small>
                       </div>
-                      {c.number === speech?.chapterNumber
-                        ? <b>GIỌNG THIẾT BỊ</b>
-                        : c.number === audio?.chapterNumber && <b>ĐANG NGHE</b>}
                     </button>
                   );
                 })
@@ -299,10 +284,4 @@ export function ChapterDrawer({
       </aside>
     </>
   );
-}
-
-function formatTime(value: number) {
-  const m = Math.floor(value / 60);
-  const s = Math.floor(value % 60);
-  return `${m}:${String(s).padStart(2, "0")}`;
 }

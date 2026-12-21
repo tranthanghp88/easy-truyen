@@ -20,7 +20,7 @@ function assertCurrentUserScope(userId: string): void {
 }
 
 // Helper to determine if reading progress is a manual backward rewind
-function isReadingRewind(bookId: string, payload: Omit<ReadingProgressPayload, "chapterId">, previousRaw?: string | null): boolean {
+function isReadingRewind(bookId: string, chapterNumber: number, percentage: number, previousRaw?: string | null): boolean {
   try {
     const raw = previousRaw;
     if (!raw) return false;
@@ -28,11 +28,11 @@ function isReadingRewind(bookId: string, payload: Omit<ReadingProgressPayload, "
     const existing = progressMap[bookId];
     if (!existing) return false;
 
-    if (payload.chapterNumber < existing.chapterNumber) {
+    if (chapterNumber < existing.chapterNumber) {
       return true;
     }
-    if (payload.chapterNumber === existing.chapterNumber) {
-      return payload.progressPercent < existing.progressPercent;
+    if (chapterNumber === existing.chapterNumber) {
+      return percentage < existing.progressPercent;
     }
   } catch {
     // Ignored
@@ -71,7 +71,8 @@ export async function adaptReadingProgress(
   paragraphOffset: number,
   paragraphFingerprint: string,
   clientMutatedAt: string,
-  previousRaw?: string | null
+  previousRaw?: string | null,
+  source: "automatic" | "navigation" = "navigation"
 ): Promise<void> {
   assertCurrentUserScope(userId);
   const payloadBase = {
@@ -83,7 +84,7 @@ export async function adaptReadingProgress(
     clientMutatedAt,
   };
 
-  const isRewind = isReadingRewind(bookId, payloadBase, previousRaw);
+  const isRewind = source === "navigation" && isReadingRewind(bookId, chapterNumber, percentage, previousRaw);
   const chapterId = await resolveChapterId(bookId, chapterNumber);
   assertCurrentUserScope(userId);
 

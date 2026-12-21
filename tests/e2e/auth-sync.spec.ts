@@ -82,6 +82,31 @@ async function seedReadingConflict(page: Page, userId: string, suffix: string): 
 }
 
 test.describe("Auth Sync UI with mocked Supabase", () => {
+  test("a conflict during reading waits for the reader to open it outside the chapter", async ({ page }) => {
+    const userId = "user-reader-conflict";
+    await openAuthenticatedConflictPage(page, userId);
+    const slug = "nguoi-giu-nhung-vi-sao";
+    await page.route(new RegExp(`/novels/${slug}/(manifest|catalog/\\d+|chapters/\\d+)\\.json(?:\\?|$)`), (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      return route.fulfill({ path: `public${pathname}` });
+    });
+    await page.goto(`/truyen/${slug}/chuong-1`);
+    const story = page.locator(".story-text").first();
+    const badge = page.getByRole("button", { name: "Xung đột đồng bộ: 1" });
+    const modal = page.locator(".sync-conflict-modal");
+    await expect(story).toBeVisible();
+    await seedReadingConflict(page, userId, "020");
+    await expect(badge).toHaveCount(0);
+    await expect(modal).toHaveCount(0);
+    await expect(story).toBeVisible();
+
+    await page.getByRole("link", { name: "Easy Truyện" }).click();
+    await expect(badge).toBeVisible();
+    await expect(modal).toHaveCount(0);
+    await badge.click();
+    await expect(modal).toContainText("book-conflict-020");
+  });
+
   test("two isolated contexts keep account-scoped browser storage", async ({ browser }) => {
     // Create Context A (User A) and Context B (User A second window)
     const contextA = await browser.newContext();
@@ -199,13 +224,12 @@ test.describe("Auth Sync UI with mocked Supabase", () => {
           },
           cloudValue: {
             bookId: "book-conflict-1",
-            chapterId: "550e8400-e29b-41d4-a716-446655440003",
             chapterNumber: 4,
             progressPercent: 0.8,
             paragraphIndex: 5,
             paragraphOffset: 0,
             paragraphFingerprint: "fp-cloud",
-            clientMutatedAt: "2026-08-31T10:00:00.000Z",
+            updatedAt: "2026-08-31T10:00:00.000Z",
           },
           serverRevision: 3,
           blockedAt: "2026-08-31T10:01:00.000Z",

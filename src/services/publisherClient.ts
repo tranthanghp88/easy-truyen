@@ -105,3 +105,45 @@ export async function deleteBook(bookId: string, expectedRevision: number, acces
   if (result.status === "conflict") throw new PublisherClientError(409, "CONFLICT", "Truyện đã thay đổi; hãy tải lại trước khi xóa");
   return result;
 }
+
+export interface DeleteChapterResult {
+  requestId: string;
+  bookId: string;
+  chapterNumber: number;
+  revision: number;
+  status: "deleted" | "already_deleted";
+}
+
+export async function deleteChapter(
+  bookId: string,
+  chapterNumber: number,
+  expectedRevision: number,
+  accessToken: string,
+  requestId: string = globalThis.crypto.randomUUID()
+): Promise<DeleteChapterResult> {
+  if (!bookId.trim() || !Number.isSafeInteger(chapterNumber) || chapterNumber < 1 || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
+    throw new PublisherClientError(400, "INVALID_REQUEST", "Yêu cầu xóa chương không hợp lệ");
+  }
+  const viteUrl = typeof import.meta.env !== "undefined" ? import.meta.env.VITE_PUBLISHER_API_URL : undefined;
+  const publishUrl = (typeof window !== "undefined" && window.__PUBLISHER_API_URL__) || viteUrl || "/api/publisher/publish";
+  const url = publishUrl.replace(/\/publish\/?$/, "/delete-chapter");
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ requestId, bookId, chapterNumber, expectedRevision })
+    });
+  } catch {
+    throw new PublisherClientError(0, "NETWORK_ERROR", "Không thể kết nối tới dịch vụ xóa chương");
+  }
+  let raw: { result?: DeleteChapterResult | (Omit<DeleteChapterResult, "status"> & { status: "conflict" }); error?: { code?: string; message?: string } };
+  try { raw = await response.json(); } catch { throw new PublisherClientError(response.status, "SERVER_ERROR", "Phản hồi xóa chương không hợp lệ"); }
+  if (!response.ok) throw new PublisherClientError(response.status, raw.error?.code || "HTTP_ERROR", raw.error?.message || "Không thể xóa chương");
+  const result = raw.result;
+  if (!result || result.requestId !== requestId || result.bookId !== bookId || result.chapterNumber !== chapterNumber || !Number.isSafeInteger(result.revision) || !["deleted", "already_deleted", "conflict"].includes(result.status)) {
+    throw new PublisherClientError(0, "UNKNOWN_RESULT", "Không xác minh được kết quả xóa chương");
+  }
+  if (result.status === "conflict") throw new PublisherClientError(409, "CONFLICT", "Truyện đã thay đổi; hãy tải lại trước khi xóa chương");
+  return result;
+}

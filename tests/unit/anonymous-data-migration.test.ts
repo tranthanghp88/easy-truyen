@@ -8,10 +8,12 @@ import {
   getMigrationEligibility,
   executeAnonymousDataMigration,
   resumePendingMigration,
+  recoverMigrationHandoffs,
   buildManifestKey,
   buildDeferredDatasetKey,
   type MigrationManifest,
 } from "../../src/services/anonymousDataMigration";
+import { beginDurableWrites } from "../../src/services/anonymousDataReceipts";
 import { buildScopedKey, buildLocalScopedKey, setStorageScope, STORAGE_DOMAINS } from "../../src/services/storageScope";
 
 // Explicit complete-empty cloud response; cache absence is not cloud evidence.
@@ -342,6 +344,24 @@ test("migration without browser exclusivity preserves every source key", async (
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
   await assert.rejects(executeAnonymousDataMigration("user-1", inspection.datasetId, "keep-local"), /exclusive browser lock/);
   assert.deepEqual([...storage.values.entries()], before);
+});
+
+test("Safari startup leaves ordinary interrupted sync for the per-user recovery lock", async () => {
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  beginDurableWrites("user-1", "sync");
+
+  await assert.doesNotReject(() => recoverMigrationHandoffs());
+  assert.equal(
+    [...storage.values.keys()].some((key) => key.startsWith("novel-reader:durable-writes:user-1:")),
+    true
+  );
+});
+
+test("Safari startup still blocks a shared interrupted migration handoff", async () => {
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  beginDurableWrites("user-1", "handoff");
+
+  await assert.rejects(() => recoverMigrationHandoffs(), /exclusive browser lock/);
 });
 
 test("inspectStorageDataset inspects active local scope correctly without touching guest", () => {

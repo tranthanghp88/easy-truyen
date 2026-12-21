@@ -1,4 +1,5 @@
 import React from "react";
+import { useMatch } from "react-router-dom";
 import { useSyncStatus } from "../hooks/useSyncStatus";
 import "./SyncConflictCenter.css";
 
@@ -12,6 +13,7 @@ const DOMAIN_LABELS: Record<string, string> = {
 };
 
 export const SyncConflictCenter: React.FC = () => {
+  const isReaderPage = Boolean(useMatch("/truyen/:bookSlug/:chapterSlug"));
   const {
     conflictCount,
     activeConflict,
@@ -25,7 +27,7 @@ export const SyncConflictCenter: React.FC = () => {
   } = useSyncStatus();
 
   React.useEffect(() => {
-    if (!isConflictCenterOpen) return;
+    if (isReaderPage || !isConflictCenterOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && resolvingAction === null) {
         closeConflictCenter();
@@ -33,9 +35,9 @@ export const SyncConflictCenter: React.FC = () => {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isConflictCenterOpen, resolvingAction, closeConflictCenter]);
+  }, [isReaderPage, isConflictCenterOpen, resolvingAction, closeConflictCenter]);
 
-  if (conflictCount === 0) return null;
+  if (isReaderPage || conflictCount === 0) return null;
 
   const domainName = activeConflict ? (DOMAIN_LABELS[activeConflict.domain] || activeConflict.domain) : "";
 

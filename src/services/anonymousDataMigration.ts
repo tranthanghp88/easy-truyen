@@ -16,7 +16,7 @@ import { generateUuid, getOrInitializeDeviceId } from "./syncDevice";
 import { getAuthGeneration } from "./syncTab";
 import { createVerifiedDatasetBackup, buildBackupKey, validateBackupEnvelope, consolidateSourceEntries } from "./anonymousDataBackup";
 import { beginDurableWrites, recoverDurableWrites, writeRawVerified, canonicalJson, registerMigrationLedger,
-  getMigrationLedger, getReceipt, getReceiptOutcome, assertReceiptIntent } from "./anonymousDataReceipts";
+  getMigrationLedger, getReceipt, getReceiptOutcome, assertReceiptIntent, hasPendingDurableWrites } from "./anonymousDataReceipts";
 import { acquireWriteLock } from "./syncWriteLock";
 import { fetchCloudDatasetSnapshot, resolveCatalogChapters } from "./anonymousDataSnapshot";
 import { syncOutbox, getAllMutationsForUser } from "./syncOutbox";
@@ -1014,7 +1014,10 @@ async function executeMigrationUnderLock(userId: string, datasetId: string, cons
 /** Recover shared handoffs before a reader is mounted; uses the executor's global lock. */
 export async function recoverMigrationHandoffs(): Promise<void> {
   if (typeof navigator === "undefined" || !navigator.locks) {
-    if (Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).some((key) => key?.startsWith("novel-reader:durable-writes:"))) throw new Error("Recovery requires an exclusive browser lock");
+    // Ordinary account-sync journals are recovered under the per-user fallback
+    // lock during persistence initialization. Only a shared handoff requires the
+    // browser-wide lock that Safari does not provide.
+    if (hasPendingDurableWrites("handoff")) throw new Error("Recovery requires an exclusive browser lock");
     return;
   }
   await navigator.locks.request(

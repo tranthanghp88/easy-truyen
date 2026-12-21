@@ -5,8 +5,22 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, apikey, content-type", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": status === 200 ? "no-store" : "no-cache" } });
+const cachedJson = (body: unknown, cacheControl: string) => new Response(JSON.stringify(body), { status: 200, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": cacheControl } });
 const fail = (status: number, code: string, message: string) => json({ error: { code, message } }, status);
 const slugify = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 120);
+
+async function chapterStats(service: ReturnType<typeof createClient>, bookId: string) {
+  const [countResult, maximumResult] = await Promise.all([
+    service.from("published_chapters").select("chapter_number", { count: "exact", head: true }).eq("book_id", bookId),
+    service.from("published_chapters").select("chapter_number").eq("book_id", bookId).order("chapter_number", { ascending: false }).limit(1)
+  ]);
+  if (countResult.error) throw countResult.error;
+  if (maximumResult.error) throw maximumResult.error;
+  return {
+    chapterCount: countResult.count || 0,
+    totalChapters: Number(maximumResult.data?.[0]?.chapter_number || 0)
+  };
+}
 
 function validateCommand(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== "object") return false;
@@ -29,13 +43,26 @@ Deno.serve(async (req) => {
   const path = new URL(req.url).pathname.replace(/^.*\/novels\/?/, "");
 
   try {
-    if (req.method === "POST" && (path === "publish" || path === "transfer" || path === "delete")) {
+    if (req.method === "POST" && (path === "publish" || path === "transfer" || path === "delete" || path === "delete-chapter")) {
       const bearer = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
       if (!bearer) return fail(401, "UNAUTHORIZED", "Missing authorization token");
       const { data: auth, error: authError } = await service.auth.getUser(bearer);
       if (authError || !auth.user) return fail(401, "UNAUTHORIZED", "Authentication failed");
       if (auth.user.app_metadata?.role !== "admin") return fail(403, "FORBIDDEN", "Only administrators can publish novels");
-      if (path === "delete") {
+      if (path === "delete-chapter") {
+        const text = await req.text();
+        if (new TextEncoder().encode(text).byteLength > 4096) return fail(413, "PAYLOAD_TOO_LARGE", "Delete request is too large");
+        let command: Record<string, unknown>;
+        try { command = JSON.parse(text); } catch { return fail(400, "INVALID_REQUEST", "Delete request is not valid JSON"); }
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(command.requestId)) || !String(command.bookId || "").trim() || !Number.isSafeInteger(command.chapterNumber) || Number(command.chapterNumber) < 1 || !Number.isSafeInteger(command.expectedRevision) || Number(command.expectedRevision) < 1) return fail(400, "INVALID_REQUEST", "Delete chapter request is invalid");
+        const { data, error } = await service.rpc("delete_published_chapter", { p_request: command.requestId, p_book_id: command.bookId, p_chapter_number: command.chapterNumber, p_expected_revision: command.expectedRevision });
+        if (error) {
+          if (error.code === "P0002") return fail(404, "BOOK_NOT_FOUND", "Book not found");
+          if (error.code === "22023") return fail(409, "PAYLOAD_MISMATCH", "Request identity or revision is invalid");
+          return fail(500, "DELETE_CHAPTER_FAILED", "The chapter delete transaction failed");
+        }
+        return json({ result: data });
+      }      if (path === "delete") {
         const text = await req.text();
         if (new TextEncoder().encode(text).byteLength > 4096) return fail(413, "PAYLOAD_TOO_LARGE", "Delete request is too large");
         let command: Record<string, unknown>;
@@ -128,30 +155,37 @@ Deno.serve(async (req) => {
 
     if (req.method !== "GET") return fail(405, "METHOD_NOT_ALLOWED", "Method not allowed");
     if (path === "index.json") {
-      const { data, error } = await service.from("published_books").select("*").order("updated_at", { ascending: false });
+      const { data, error } = await service.from("published_books").select("id,slug,title,author,description,cover,status,tags,updated_at,has_audio,color").order("updated_at", { ascending: false });
       if (error) throw error;
       const books = await Promise.all((data || []).map(async (book) => {
-        const { count } = await service.from("published_chapters").select("chapter_number", { count: "exact", head: true }).eq("book_id", book.id);
-        return { id: book.id, slug: book.slug, title: book.title, author: book.author, description: book.description, cover: book.cover, status: book.status, totalChapters: count || 0, tags: book.tags, updatedAt: book.updated_at, hasAudio: book.has_audio, color: book.color };
+        const stats = await chapterStats(service, book.id);
+        return { id: book.id, slug: book.slug, title: book.title, author: book.author, description: book.description, cover: book.cover, status: book.status, ...stats, tags: book.tags, updatedAt: book.updated_at, hasAudio: book.has_audio, color: book.color };
       }));
       return json({ schemaVersion: "1.0.0", books });
     }
     const match = /^([a-z0-9-]+)\/(manifest\.json|catalog\/(\d+)\.json|chapters\/(\d+)\.json)$/.exec(path);
     if (!match) return fail(404, "NOT_FOUND", "Novel resource not found");
     const slug = match[1];
-    const { data: book, error: bookError } = await service.from("published_books").select("*").eq("slug", slug).single();
+    const { data: book, error: bookError } = await service.from("published_books").select("id,slug,title,author,description,cover,status,tags,updated_at,has_audio,color,revision").eq("slug", slug).single();
     if (bookError || !book) return fail(404, "NOT_FOUND", "Book not found");
-    const { count } = await service.from("published_chapters").select("chapter_number", { count: "exact", head: true }).eq("book_id", book.id);
-    const bookJson = { id: book.id, slug: book.slug, title: book.title, author: book.author, description: book.description, cover: book.cover, status: book.status, totalChapters: count || 0, tags: book.tags, updatedAt: book.updated_at, hasAudio: book.has_audio, color: book.color };
+    const stats = await chapterStats(service, book.id);
+    const bookJson = { id: book.id, slug: book.slug, title: book.title, author: book.author, description: book.description, cover: book.cover, status: book.status, ...stats, tags: book.tags, updatedAt: book.updated_at, hasAudio: book.has_audio, color: book.color };
     if (match[2] === "manifest.json") return json({ schemaVersion: "1.0.0", book: bookJson, catalogChunkSize: 500, contentChunkSize: 50, revision: book.revision });
     const catalogChunk = match[3] ? Number(match[3]) : null;
     const contentChunk = match[4] ? Number(match[4]) : null;
     const size = catalogChunk ? 500 : 50, chunk = catalogChunk || contentChunk || 1;
-    const from = (chunk - 1) * size, to = from + size - 1;
-    const { data: chapters, error } = await service.from("published_chapters").select("*").eq("book_id", book.id).order("chapter_number").range(from, to);
+    const from = (chunk - 1) * size + 1, to = chunk * size;
+    const chapterColumns = catalogChunk
+      ? "chapter_id,chapter_number,title"
+      : "chapter_number,content";
+    const { data: chapters, error } = await service.from("published_chapters").select(chapterColumns).eq("book_id", book.id).gte("chapter_number", from).lte("chapter_number", to).order("chapter_number");
     if (error) throw error;
-    if (catalogChunk) return json({ schemaVersion: "1.0.0", chunkNumber: chunk, chapters: (chapters || []).map((c) => ({ id: c.chapter_id, bookId: book.id, number: c.chapter_number, slug: `chuong-${c.chapter_number}`, title: c.title })) });
-    return json({ schemaVersion: "1.0.0", chunkNumber: chunk, chapters: Object.fromEntries((chapters || []).map((c) => [String(c.chapter_number), c.content])) });
+    const revisionMatches = new URL(req.url).searchParams.get("revision") === String(book.revision);
+    const cacheControl = revisionMatches
+      ? "public, max-age=31536000, immutable"
+      : "public, max-age=60, stale-while-revalidate=300";
+    if (catalogChunk) return cachedJson({ schemaVersion: "1.0.0", chunkNumber: chunk, chapters: (chapters || []).map((c) => ({ id: c.chapter_id, bookId: book.id, number: c.chapter_number, slug: `chuong-${c.chapter_number}`, title: c.title })) }, cacheControl);
+    return cachedJson({ schemaVersion: "1.0.0", chunkNumber: chunk, chapters: Object.fromEntries((chapters || []).map((c) => [String(c.chapter_number), c.content])) }, cacheControl);
   } catch {
     return fail(500, "SERVER_ERROR", "Hosted novel service failed");
   }

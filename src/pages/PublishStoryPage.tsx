@@ -2,11 +2,11 @@ import { TransferImport } from "../components/TransferImport";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../auth/useAuth";
-import { deleteBook, publishBook, PublisherClientError } from "../services/publisherClient";
+import { deleteBook, deleteChapter, publishBook, PublisherClientError } from "../services/publisherClient";
 import { convertTextToParagraphs } from "../publishing/contracts";
 import { novelRepository } from "../data/repository";
 import type { PublishBookCommand, PublishBookResult } from "../publishing/contracts";
-import type { Book } from "../types/models";
+import type { Book, ChapterMetadata } from "../types/models";
 
 interface ChapterInput {
   number: number;
@@ -24,6 +24,7 @@ interface HasGetBookManifest {
       status: "ongoing" | "completed";
       tags: string[];
       totalChapters: number;
+      chapterCount?: number;
       color: string;
     };
   }>;
@@ -66,6 +67,7 @@ export const PublishStoryPage: React.FC = () => {
   const [bookSearch, setBookSearch] = useState("");
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
+  const [chapterDeleteTarget, setChapterDeleteTarget] = useState<{ number: number; title: string } | null>(null);
 
   // Metadata states
   const [title, setTitle] = useState("");
@@ -80,7 +82,10 @@ export const PublishStoryPage: React.FC = () => {
     { number: 1, title: "", content: "" }
   ]);
   const [existingChapterNumbers, setExistingChapterNumbers] = useState<number[]>([]);
+  const [existingChapters, setExistingChapters] = useState<ChapterMetadata[]>([]);
   const [editingChapterNumber, setEditingChapterNumber] = useState<number | "new">("new");
+  const [chapterSearch, setChapterSearch] = useState("");
+  const [chapterPickerOpen, setChapterPickerOpen] = useState(false);
 
   const [expectedRevision, setExpectedRevision] = useState<number | undefined>(undefined);
   const [isLoading, setIsLoading] = useState(false);
@@ -92,11 +97,43 @@ export const PublishStoryPage: React.FC = () => {
   const createBookIdRef = useRef(globalThis.crypto.randomUUID());
   const pendingPublishRef = useRef<PendingPublish | null>(null);
   const pendingDeleteRef = useRef<{ bookId: string; revision: number; requestId: string } | null>(null);
+  const pendingChapterDeleteRef = useRef<{ bookId: string; chapterNumber: number; revision: number; requestId: string } | null>(null);
   const filteredBooks = useMemo(() => {
     const query = bookSearch.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("vi");
     if (!query) return booksList;
     return booksList.filter((book) => `${book.title} ${book.author} ${book.slug}`.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("vi").includes(query));
   }, [bookSearch, booksList]);
+  const currentChapterMetadata = useMemo(() => (
+    typeof editingChapterNumber === "number"
+      ? existingChapters.find((chapter) => chapter.number === editingChapterNumber)
+      : undefined
+  ), [editingChapterNumber, existingChapters]);
+  const currentChapterLabel = currentChapterMetadata
+    ? `Chương ${currentChapterMetadata.number} — ${currentChapterMetadata.title}`
+    : "";
+  const filteredChapterOptions = useMemo(() => {
+    const rawQuery = chapterSearch === currentChapterLabel ? "" : chapterSearch.trim();
+    const query = rawQuery.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("vi");
+    if (query) {
+      return existingChapters.filter((chapter) => {
+        const searchable = `chuong ${chapter.number} ${chapter.number} ${chapter.title}`
+          .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("vi");
+        return searchable.includes(query);
+      }).slice(0, 8);
+    }
+    const currentIndex = typeof editingChapterNumber === "number"
+      ? existingChapters.findIndex((chapter) => chapter.number === editingChapterNumber)
+      : 0;
+    const start = Math.max(0, Math.min(currentIndex - 2, existingChapters.length - 5));
+    return existingChapters.slice(start, start + 5);
+  }, [chapterSearch, currentChapterLabel, editingChapterNumber, existingChapters]);
+  const currentChapterIndex = typeof editingChapterNumber === "number"
+    ? existingChapters.findIndex((chapter) => chapter.number === editingChapterNumber)
+    : -1;
+  const previousChapter = currentChapterIndex > 0 ? existingChapters[currentChapterIndex - 1] : undefined;
+  const nextChapter = currentChapterIndex >= 0 && currentChapterIndex < existingChapters.length - 1
+    ? existingChapters[currentChapterIndex + 1]
+    : undefined;
 
   // Load books list for update mode
   useEffect(() => {
@@ -120,6 +157,8 @@ export const PublishStoryPage: React.FC = () => {
     setShowDeleteConfirm(false);
     setDeleteConfirmText("");
     pendingDeleteRef.current = null;
+    setChapterDeleteTarget(null);
+    pendingChapterDeleteRef.current = null;
 
     if (!bookId) {
       // Clear form
@@ -133,7 +172,10 @@ export const PublishStoryPage: React.FC = () => {
       setTags("");
       setChapters([{ number: 1, title: "", content: "" }]);
       setExistingChapterNumbers([]);
+      setExistingChapters([]);
       setEditingChapterNumber("new");
+      setChapterSearch("");
+      setChapterPickerOpen(false);
       setExpectedRevision(undefined);
       return;
     }
@@ -153,19 +195,23 @@ export const PublishStoryPage: React.FC = () => {
       setTags(Array.isArray(manifest.book.tags) ? manifest.book.tags.join(", ") : "");
       setExpectedRevision(manifest.revision || 1);
 
-      const chapterPage = await novelRepository.listChapters(bookId, { offset: 0, limit: Math.max(1, manifest.book.totalChapters || 1) });
-      const numbers = chapterPage.items.map((chapter) => chapter.number).sort((a, b) => a - b);
+      const chapterPage = await novelRepository.listChapters(bookId, { offset: 0, limit: Math.max(1, (manifest.book.chapterCount ?? manifest.book.totalChapters) || 1) });
+      const chapterMetadata = [...chapterPage.items].sort((a, b) => a.number - b.number);
+      const numbers = chapterMetadata.map((chapter) => chapter.number);
+      setExistingChapters(chapterMetadata);
       setExistingChapterNumbers(numbers);
       const firstNumber = numbers[0];
       if (firstNumber) {
         const existingChapter = await novelRepository.getChapter(bookId, firstNumber);
         if (existingChapter) {
           setEditingChapterNumber(firstNumber);
+          setChapterSearch(`Chương ${firstNumber} — ${existingChapter.title}`);
           setChapters([{ number: firstNumber, title: existingChapter.title, content: existingChapter.content.join("\n\n") }]);
         }
       } else {
         const nextNum = (manifest.book.totalChapters || 0) + 1;
         setEditingChapterNumber("new");
+        setChapterSearch("");
         setChapters([{ number: nextNum, title: "", content: "" }]);
       }
     } catch (err: unknown) {
@@ -193,6 +239,8 @@ export const PublishStoryPage: React.FC = () => {
     if (value === "new") {
       const nextNum = existingChapterNumbers.length > 0 ? Math.max(...existingChapterNumbers) + 1 : 1;
       setEditingChapterNumber("new");
+      setChapterSearch("");
+      setChapterPickerOpen(false);
       setChapters([{ number: nextNum, title: "", content: "" }]);
       return;
     }
@@ -203,6 +251,8 @@ export const PublishStoryPage: React.FC = () => {
       const chapter = await novelRepository.getChapter(selectedBookId, number);
       if (chapter) {
         setEditingChapterNumber(number);
+        setChapterSearch(`Chương ${number} — ${chapter.title}`);
+        setChapterPickerOpen(false);
         setChapters([{ number, title: chapter.title, content: chapter.content.join("\n\n") }]);
       }
     } catch (err: unknown) {
@@ -279,6 +329,41 @@ export const PublishStoryPage: React.FC = () => {
     } finally { setIsLoading(false); }
   };
 
+  const handleDeleteChapter = async () => {
+    if (!session?.access_token || !selectedBookId || expectedRevision === undefined || !chapterDeleteTarget || isLoading) return;
+    const selectedBook = booksList.find((book) => book.id === selectedBookId);
+    if (!selectedBook) return;
+    setIsLoading(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const pending = pendingChapterDeleteRef.current;
+      const requestId = pending?.bookId === selectedBookId && pending.chapterNumber === chapterDeleteTarget.number && pending.revision === expectedRevision
+        ? pending.requestId
+        : crypto.randomUUID();
+      pendingChapterDeleteRef.current = { bookId: selectedBookId, chapterNumber: chapterDeleteTarget.number, revision: expectedRevision, requestId };
+      await deleteChapter(selectedBookId, chapterDeleteTarget.number, expectedRevision, session.access_token, requestId);
+      pendingChapterDeleteRef.current = null;
+      const deletedLabel = `Chương ${chapterDeleteTarget.number}${chapterDeleteTarget.title ? `: ${chapterDeleteTarget.title}` : ""}`;
+      setChapterDeleteTarget(null);
+      novelRepository.invalidateBook(selectedBook.slug);
+      await handleBookSelect(selectedBookId);
+      setBooksList(await novelRepository.listBooks());
+      setSuccessMsg(`Đã xóa ${deletedLabel}.`);
+    } catch (err: unknown) {
+      if (err instanceof PublisherClientError && err.code === "CONFLICT") {
+        pendingChapterDeleteRef.current = null;
+        setChapterDeleteTarget(null);
+        novelRepository.invalidateBook(selectedBook.slug);
+        await handleBookSelect(selectedBookId);
+        setErrorMsg("Truyện đã thay đổi ở nơi khác. Danh sách chương đã được tải lại; hãy chọn chương và thử lại.");
+      } else {
+        setErrorMsg("Không thể xóa chương: " + (err instanceof Error ? err.message : String(err)));
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -487,7 +572,7 @@ export const PublishStoryPage: React.FC = () => {
         <div className="publisher-book-list" aria-label="Danh sách truyện đã đăng">
           {filteredBooks.length === 0 ? <div className="publisher-empty"><UiIcon name="book" /><h3>{booksList.length ? "Không tìm thấy truyện" : "Chưa có truyện nào"}</h3><p>{booksList.length ? "Thử một từ khóa khác." : "Đăng truyện mới hoặc nhập tệp để bắt đầu."}</p></div> : filteredBooks.map((book) => <article className="publisher-book-row" key={book.id}>
             <div className="publisher-book-cover">{/^https?:/.test(book.cover) ? <img src={book.cover} alt="" /> : <span>{book.title.trim().charAt(0).toUpperCase()}</span>}</div>
-            <div className="publisher-book-info"><strong>{book.title}</strong><span>{book.author}</span><div><code>{book.slug}</code><span className="publisher-chapter-pill">{book.totalChapters} chương</span></div></div>
+            <div className="publisher-book-info"><strong>{book.title}</strong><span>{book.author}</span><div><code>{book.slug}</code><span className="publisher-chapter-pill">{book.chapterCount ?? book.totalChapters} chương</span></div></div>
             <div className="publisher-book-actions">
               <button type="button" className="publisher-icon-button" aria-label={`Sửa ${book.title}`} title="Sửa hoặc cập nhật" onClick={() => startEdit(book.id)}><UiIcon name="edit" /></button>
               <button type="button" className="publisher-icon-button publisher-delete-icon" aria-label={`Xóa ${book.title}`} title="Xóa truyện" onClick={() => void prepareDelete(book)}><UiIcon name="trash" /></button>
@@ -539,16 +624,71 @@ export const PublishStoryPage: React.FC = () => {
         <form onSubmit={handleSubmit} className="pub-form">
           {mode === "update" && selectedBookId && existingChapterNumbers.length > 0 && (
             <div className="pub-group">
-              <label htmlFor="chapter-edit-select">Chọn chương cần sửa</label>
-              <select
-                id="chapter-edit-select"
-                className="pub-select"
-                value={editingChapterNumber}
-                onChange={(e) => void handleExistingChapterSelect(e.target.value)}
-              >
-                {existingChapterNumbers.map((number) => <option key={number} value={number}>Chương {number}</option>)}
-                <option value="new">＋ Thêm chương mới</option>
-              </select>
+              <label htmlFor="chapter-edit-search">Chọn chương cần sửa</label>
+              <div className="publisher-chapter-select-actions">
+                <div className="publisher-chapter-picker">
+                  <div className="publisher-chapter-search-field">
+                    <UiIcon name="search" />
+                    <input
+                      id="chapter-edit-search"
+                      type="search"
+                      value={chapterSearch}
+                      autoComplete="off"
+                      placeholder="Tìm theo số hoặc tên chương…"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-haspopup="listbox"
+                      aria-expanded={chapterPickerOpen}
+                      aria-controls="chapter-search-results"
+                      onFocus={(event) => { setChapterPickerOpen(true); event.currentTarget.select(); }}
+                      onBlur={() => setChapterPickerOpen(false)}
+                      onChange={(event) => { setChapterSearch(event.target.value); setChapterPickerOpen(true); }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") setChapterPickerOpen(false);
+                        if (event.key === "Enter" && chapterPickerOpen && filteredChapterOptions[0]) {
+                          event.preventDefault();
+                          void handleExistingChapterSelect(String(filteredChapterOptions[0].number));
+                        }
+                      }}
+                    />
+                  </div>
+                  {chapterPickerOpen && (
+                    <div className="publisher-chapter-results" id="chapter-search-results" role="listbox">
+                      {filteredChapterOptions.length > 0 ? filteredChapterOptions.map((chapter) => (
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={chapter.number === editingChapterNumber}
+                          className={chapter.number === editingChapterNumber ? "is-selected" : ""}
+                          key={chapter.id}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => void handleExistingChapterSelect(String(chapter.number))}
+                        >
+                          <strong>Chương {chapter.number}</strong>
+                          <span>{chapter.title}</span>
+                        </button>
+                      )) : <p className="publisher-chapter-no-results">Không tìm thấy chương phù hợp.</p>}
+                      <div className="publisher-chapter-results-footer">
+                        <span>{existingChapters.length} chương · Nhập số chương để đến nhanh</span>
+                        <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => void handleExistingChapterSelect("new")}>＋ Thêm chương mới</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <button type="button" className="publisher-chapter-step-button" disabled={!previousChapter || isLoading} onClick={() => previousChapter && void handleExistingChapterSelect(String(previousChapter.number))}>← Trước</button>
+                <button type="button" className="publisher-chapter-step-button" disabled={!nextChapter || isLoading} onClick={() => nextChapter && void handleExistingChapterSelect(String(nextChapter.number))}>Sau →</button>
+                {editingChapterNumber !== "new" && chapters[0] && (
+                  <button
+                    type="button"
+                    className="publisher-delete-chapter-button"
+                    disabled={isLoading}
+                    onClick={() => setChapterDeleteTarget({ number: chapters[0].number, title: chapters[0].title })}
+                  >
+                    <UiIcon name="trash" />
+                    Xóa chương {chapters[0].number}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -641,13 +781,9 @@ export const PublishStoryPage: React.FC = () => {
                 <div key={index} className="pub-chapter-item">
                   <div className="pub-chapter-header">
                     <h4>Chương số {chapter.number}</h4>
-                    {chapters.length > 1 && (
-                      <button
-                        type="button"
-                        className="pub-remove-btn"
-                        onClick={() => handleRemoveChapter(index)}
-                      >
-                        Xóa chương này
+                    {(mode !== "update" || editingChapterNumber === "new") && chapters.length > 1 && (
+                      <button type="button" className="pub-remove-btn" onClick={() => handleRemoveChapter(index)}>
+                        Bỏ chương này
                       </button>
                     )}
                   </div>
@@ -707,6 +843,19 @@ export const PublishStoryPage: React.FC = () => {
         </form>
       </div>
 
+      {chapterDeleteTarget && (
+        <div className="publisher-dialog-backdrop" role="presentation">
+          <section className="publisher-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-chapter-dialog-title">
+            <span className="publisher-dialog-icon"><UiIcon name="trash" /></span>
+            <h2 id="delete-chapter-dialog-title">Xóa chương?</h2>
+            <p>Bạn sắp xóa <strong>Chương {chapterDeleteTarget.number}{chapterDeleteTarget.title ? `: ${chapterDeleteTarget.title}` : ""}</strong>. Các chương phía sau sẽ được đánh lại số liên tục; tiêu đề và nội dung của chúng được giữ nguyên.</p>
+            <div className="publisher-dialog-actions">
+              <button type="button" className="publisher-cancel-button" disabled={isLoading} onClick={() => { setChapterDeleteTarget(null); pendingChapterDeleteRef.current = null; }}>Hủy</button>
+              <button type="button" className="publisher-confirm-delete" disabled={isLoading} onClick={() => void handleDeleteChapter()}>Xóa chương</button>
+            </div>
+          </section>
+        </div>
+      )}
       {isLoading && (
         <div className="pub-loading-overlay">
           <div className="pub-spinner" />

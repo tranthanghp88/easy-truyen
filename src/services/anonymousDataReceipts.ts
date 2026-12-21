@@ -488,6 +488,27 @@ export function recoverDurableWrites(userId?: string, handoffsOnly = false): voi
   }
 }
 
+export function hasPendingDurableWrites(kind: DurableJournal["kind"]): boolean {
+  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+    .filter((key): key is string => Boolean(key?.startsWith(DURABLE_PREFIX)));
+  for (const key of keys) {
+    const raw = localStorage.getItem(key);
+    if (!raw) continue;
+    let candidate: unknown;
+    try {
+      candidate = JSON.parse(raw);
+    } catch {
+      throw new Error("Invalid durable journal");
+    }
+    if (!candidate || typeof candidate !== "object" || !("kind" in candidate)) {
+      throw new Error("Invalid durable journal");
+    }
+    if ((candidate as { kind?: unknown }).kind !== kind) continue;
+    if (validateDurableJournal(raw, key).kind === kind) return true;
+  }
+  return false;
+}
+
 export function beginDurableWrites(userId: string, kind: DurableJournal["kind"] = "sync", datasetIds: string[] = []) {
   if (datasetIds.some((id) => !isValidDatasetId(id))) throw new Error("Invalid journal dataset");
   const j: DurableJournal = { version: 1, id: generateUuid(), userId, kind, datasetIds, stage: "writing", entries: [] };

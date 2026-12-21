@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { BookCover } from "../components/BookCover";
 import { Header } from "../components/Header";
-import { useBook, useChapters, useFirstAudioChapter } from "../hooks/useNovelData";
+import { useBook, useChapters } from "../hooks/useNovelData";
 import { progressStorage, getPersistenceMode } from "../services/storage";
 import { useAuth } from "../auth/useAuth";
 
@@ -30,7 +30,6 @@ export function BookDetailPage() {
   const offset = (page - 1) * limit;
 
   const { chapterPage, isLoading: chaptersLoading, error: chaptersError } = useChapters(book?.id, { offset, limit, query });
-  const { chapterNumber: firstAudioChapter } = useFirstAudioChapter(book?.id);
 
   const navigate = useNavigate();
 
@@ -49,12 +48,8 @@ export function BookDetailPage() {
   }
 
   const reading = progressStorage.getReading(book.id);
-  const audio = progressStorage.getAudio(book.id);
-  const speech = progressStorage.getSpeech(book.id);
-  const readChapter = reading?.chapterNumber ?? 1;
-  const audioChapter = audio?.chapterNumber ?? firstAudioChapter ?? 1;
-
   const shown = chapterPage?.items ?? [];
+  const readChapter = reading?.chapterNumber ?? shown[0]?.number ?? 1;
   const total = chapterPage?.total ?? 0;
   const totalPages = Math.ceil(total / limit);
 
@@ -88,7 +83,7 @@ export function BookDetailPage() {
           </div>
           <div className="tag">{book.status === "ongoing" ? "ĐANG RA" : "HOÀN THÀNH"}</div>
           <h1>{book.title}</h1>
-          <p className="author">{book.author} · {book.totalChapters.toLocaleString("vi-VN")} chương</p>
+          <p className="author">{book.author} · {(book.chapterCount ?? book.totalChapters).toLocaleString("vi-VN")} chương</p>
           <p className="description">{book.description}</p>
           {user?.app_metadata?.role === "admin" && import.meta.env.VITE_PUBLISHER_ENABLED !== "false" && (
             <div className="detail-actions">
@@ -104,28 +99,6 @@ export function BookDetailPage() {
               <p>{Math.round(reading?.progressPercent ?? 0)}% trong chương</p>
               <Link className="primary-button" to={`/truyen/${book.slug}/chuong-${readChapter}`}>
                 Đọc tiếp từ chương {readChapter} →
-              </Link>
-            </div>
-            {book.hasAudio && (
-              <div className="resume-card listening">
-                <span>TIẾN ĐỘ NGHE</span>
-                <h3>Chương {audioChapter}</h3>
-                <p>
-                  {audio
-                    ? `${Math.floor(audio.currentTime / 60)}:${String(Math.floor(audio.currentTime % 60)).padStart(2, "0")} / ${Math.floor(audio.duration / 60)}:${String(Math.floor(audio.duration % 60)).padStart(2, "0")}`
-                    : "Chưa bắt đầu"}
-                </p>
-                <Link className="ghost-button" to={`/truyen/${book.slug}/chuong-${audioChapter}?audio=1`}>
-                  ▷ Nghe tiếp
-                </Link>
-              </div>
-            )}
-            <div className="resume-card listening">
-              <span>GIỌNG ĐỌC THIẾT BỊ</span>
-              <h3>Chương {speech?.chapterNumber ?? readChapter}</h3>
-              <p>{speech ? `Đoạn ${speech.paragraphIndex + 1}/${speech.paragraphCount} · ${speech.playbackRate}×` : "Chưa bắt đầu"}</p>
-              <Link className="ghost-button" to={`/truyen/${book.slug}/chuong-${speech?.chapterNumber ?? readChapter}?speech=1`}>
-                ◖))) {speech ? "Tiếp tục nghe" : "Bắt đầu nghe"}
               </Link>
             </div>
             {(() => {
@@ -167,7 +140,7 @@ export function BookDetailPage() {
         <div className="section-heading">
           <div>
             <span className="section-kicker">MỤC LỤC</span>
-            <h2>{book.totalChapters.toLocaleString("vi-VN")} chương</h2>
+            <h2>{(book.chapterCount ?? book.totalChapters).toLocaleString("vi-VN")} chương</h2>
           </div>
           <div className="chapter-tools">
             <label className="small-search">
@@ -247,10 +220,7 @@ export function BookDetailPage() {
                   <div className="chapter-states">
                     {status === "completed" && <span className="read-state">✓ Đã đọc</span>}
                     {status === "reading" && <span className="heard-state">◴ Đang đọc</span>}
-                    {c.number === audioChapter && book.hasAudio && <span className="listening-state">▷ Audio</span>}
-                    {c.number === speech?.chapterNumber && <span className="listening-state">◖))) Giọng thiết bị</span>}
                   </div>
-                  <span className="chapter-duration">{c.audio ? "Có audio" : "Chỉ đọc"}</span>
                   <b>→</b>
                 </Link>
               );

@@ -1,65 +1,91 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { AudioPlayer } from "../components/AudioPlayer";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { ChapterDrawer } from "../components/ChapterDrawer";
-import { useSpeechReader } from "../components/SpeechReaderProvider";
+import { novelRepository } from "../data/repository";
 import { useBook, useChapterRange } from "../hooks/useNovelData";
 import { useReadingPosition } from "../hooks/useReadingPosition";
 import { progressStorage, getPersistenceMode } from "../services/storage";
+import { getScopeIdentity, getStorageScope } from "../services/storageScope";
+import { prepareReaderDocumentNavigation } from "../services/readerDocumentNavigation";
 import { applyTheme } from "../themes/registry";
 import type { ReaderSettings } from "../types/models";
+
+export function isIphoneSafari(userAgent: string): boolean {
+  return /iP(?:hone|ad|od)/.test(userAgent) && /Safari/.test(userAgent) && !/(?:CriOS|FxiOS|EdgiOS|OPiOS)/.test(userAgent);
+}
 
 export function ReaderPage() {
   const { bookSlug, chapterSlug } = useParams();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
 
   const { book, isLoading: bookLoading, error: bookError } = useBook(bookSlug);
   const number = Number(chapterSlug?.replace("chuong-", ""));
   const [drawer, setDrawer] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<ReaderSettings>(() => progressStorage.getSettings());
-  const { chapters, isLoading: chapterLoading, error: chapterError } = useChapterRange(
+  const { chapters, previousNumber, nextNumber, isLoading: chapterLoading, error: chapterError } = useChapterRange(
     book?.id,
     number,
     settings.chaptersPerPage,
-    book?.totalChapters
+    book?.totalChapters,
+    book?.chapterCount
   );
   const chapter = chapters[0];
-  const previousNumber = number > 1 ? Math.max(1, number - settings.chaptersPerPage) : undefined;
-  const nextNumber = book && number + settings.chaptersPerPage <= book.totalChapters
-    ? number + settings.chaptersPerPage
-    : undefined;
-  const speech = useSpeechReader();
 
   const restoringRef = useRef(true);
+  const suppressLeaveSaveRef = useRef(false);
   const [progressPercent, setProgressPercent] = useState(0);
-
-  const audioActive = searchParams.get("audio") === "1";
-  const setAudioActive = (active: boolean) => {
-    if (active) {
-      setSearchParams({ audio: "1" });
-    } else {
-      setSearchParams({});
-    }
-  };
+  const [isRangeNavigating, setIsRangeNavigating] = useState(false);
+  const [rangeNavigationError, setRangeNavigationError] = useState<string | null>(null);
 
   const reading = book ? progressStorage.getReading(book.id) : undefined;
-  const audio = book ? progressStorage.getAudio(book.id) : undefined;
 
-  const go = useCallback((nextNumber: number) => {
-    if (!book || isNaN(nextNumber) || nextNumber <= 0 || nextNumber > book.totalChapters) return;
-    const hasAudio = searchParams.get("audio") === "1";
-    const path = `/truyen/${book.slug}/chuong-${nextNumber}${hasAudio ? "?audio=1" : ""}`;
-    navigate(path);
+  const go = useCallback(async (nextNumber: number) => {
+    if (!book || isRangeNavigating || isNaN(nextNumber) || nextNumber <= 0 || nextNumber > book.totalChapters) return;
+    const path = `/truyen/${book.slug}/chuong-${nextNumber}`;
+    if (isIphoneSafari(navigator.userAgent)) {
+      setIsRangeNavigating(true);
+      setRangeNavigationError(null);
+      try {
+        let numbers = Array.from(
+          { length: Math.min(settings.chaptersPerPage, book.totalChapters - nextNumber + 1) },
+          (_, index) => nextNumber + index
+        );
+        if (book.chapterCount !== undefined && book.chapterCount < book.totalChapters) {
+          const catalog = await novelRepository.listChapters(book.id, { offset: 0, limit: Math.max(1, book.chapterCount) });
+          const startIndex = catalog.items.findIndex(item => item.number === nextNumber);
+          if (startIndex < 0) throw new Error(`Chương ${nextNumber} không tồn tại.`);
+          numbers = catalog.items.slice(startIndex, startIndex + settings.chaptersPerPage).map(item => item.number);
+        }
+        const targetChapters = await Promise.all(numbers.map(chapterNumber => novelRepository.getChapter(book.id, chapterNumber)));
+        if (targetChapters.some(chapter => !chapter)) {
+          throw new Error("Thiếu nội dung trong dãy chương tiếp theo.");
+        }
+        const rangeEnd = numbers[numbers.length - 1] ?? nextNumber;
+        progressStorage.saveReading({ bookId: book.id, chapterNumber: nextNumber, paragraphIndex: 0, paragraphOffset: 0, progressPercent: 0, updatedAt: new Date().toISOString() });
+        suppressLeaveSaveRef.current = true;
+        const targetPath = `${path}?reader-range=${nextNumber}-${rangeEnd}`;
+        prepareReaderDocumentNavigation(targetPath, getScopeIdentity(getStorageScope()));
+        window.location.assign(targetPath);
+      } catch {
+        suppressLeaveSaveRef.current = false;
+        setRangeNavigationError("Không thể chuẩn bị dãy chương tiếp theo. Hãy kiểm tra kết nối và thử lại.");
+        setIsRangeNavigating(false);
+      }
+      return;
+    }
+    progressStorage.saveReading({ bookId: book.id, chapterNumber: nextNumber, paragraphIndex: 0, paragraphOffset: 0, progressPercent: 0, updatedAt: new Date().toISOString() });
+    navigate(path, { flushSync: true });
+    window.scrollTo(0, 0);
     setDrawer(false);
-  }, [book, navigate, searchParams]);
+  }, [book, isRangeNavigating, navigate, settings.chaptersPerPage]);
 
   const { forceSave } = useReadingPosition({
     book,
     chapter,
     chapters,
     restoringRef,
+    suppressLeaveSaveRef,
     setProgressPercent
   });
 
@@ -80,8 +106,8 @@ export function ReaderPage() {
 
   const chapterHref = useCallback((targetNumber: number) => {
     if (!book) return "#";
-    return `/truyen/${book.slug}/chuong-${targetNumber}${audioActive ? "?audio=1" : ""}`;
-  }, [audioActive, book]);
+    return `/truyen/${book.slug}/chuong-${targetNumber}`;
+  }, [book]);
 
   const handleRangeLink = useCallback((event: React.MouseEvent<HTMLAnchorElement>, targetNumber: number | undefined, complete: boolean) => {
     if (!targetNumber || !book) {
@@ -109,7 +135,6 @@ export function ReaderPage() {
             target.isContentEditable ||
             target.getAttribute("type") === "range")) ||
         document.querySelector(".chapter-drawer") ||
-        document.querySelector(".audio-sheet") ||
         document.querySelector(".reader-settings-panel")
       ) {
         return;
@@ -149,6 +174,19 @@ export function ReaderPage() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [book, chapter, previousNumber, nextNumber, goWithComplete, goWithoutComplete]);
 
+  useEffect(() => () => { document.title = "Easy Truyện"; }, []);
+
+  useEffect(() => {
+    if (!book) return;
+    document.title = chapter
+      ? `Chương ${number}: ${chapter.title} — ${book.title}`
+      : `Chương ${number} — ${book.title}`;
+  }, [book, chapter, number]);
+
+  useEffect(() => {
+    if (!book || !chapter || !nextNumber) return;
+    void novelRepository.getChapter(book.id, nextNumber).catch(() => undefined);
+  }, [book, chapter, nextNumber]);
   // Apply and synchronize theme preference
   useEffect(() => {
     applyTheme(settings.theme);
@@ -203,22 +241,11 @@ export function ReaderPage() {
   }
 
 
-  const playerPrefs = progressStorage.getPlayerSettings();
-  const initialAudio = audio?.chapterNumber === number ? audio : {
-    bookId: book.id,
-    chapterNumber: number,
-    currentTime: 0,
-    duration: chapter.audio?.duration ?? 1122,
-    playbackRate: playerPrefs.playbackRate,
-    autoNext: playerPrefs.autoNext,
-    updatedAt: new Date().toISOString()
-  };
-
   const isReadOnly = getPersistenceMode() === "read-only-future-schema";
 
   return (
     <main
-      className={`reader production-reader theme-${settings.theme} ${audioActive ? "has-audio" : ""}`}
+      className={`reader production-reader theme-${settings.theme}`}
       style={{
         "--reader-width": `${settings.width}px`,
         "--reader-font": `${settings.fontSize}px`
@@ -243,13 +270,20 @@ export function ReaderPage() {
       <div className="reader-progress">
         <i style={{ width: `${progressPercent}%` }} />
       </div>
+      {isRangeNavigating && <div className="reader-navigation-status" role="status">Đang chuẩn bị dãy chương mới…</div>}
+      {rangeNavigationError && <div className="reader-navigation-error" role="alert">{rangeNavigationError}</div>}
 
       <header className="reader-header" style={isReadOnly ? { top: "33px" } : undefined}>
-        <Link className="reader-brand" to="/">E</Link>
-        <Link className="reader-book" to={`/truyen/${book.slug}`} aria-label={`Về menu truyện ${book.title}`}>
-          <span>{book.title.toUpperCase()}</span>
-          <strong>{chapters.length > 1 ? `Chương ${number}–${chapters[chapters.length - 1].number}` : `Chương ${number} · ${chapter.title}`}</strong>
-        </Link>
+        <nav className="reader-home-nav" aria-label="Điều hướng truyện" data-nosnippet>
+          <Link className="reader-home-link" to="/" title="Về trang chủ Easy Truyện">
+            <span className="reader-brand"><img src="/favicon.ico" alt="" /></span>
+            <strong>Easy Truyện</strong>
+          </Link>
+          <span className="reader-breadcrumb-separator" aria-hidden="true">→</span>
+          <Link className="reader-book-link" to={`/truyen/${book.slug}`} title={`Về mục lục ${book.title}`}>
+            {book.title}
+          </Link>
+        </nav>
         <div className="reader-tools">
           <button
             onClick={() => {
@@ -286,69 +320,37 @@ export function ReaderPage() {
           book={book}
           current={number}
           reading={reading}
-          audio={audio}
-          speech={progressStorage.getSpeech(book.id)}
           onClose={() => setDrawer(false)}
-          onNavigate={go}
+          onNavigate={goWithoutComplete}
         />
       )}
 
-      <article className="reading-column" aria-label={`Nội dung ${chapters.length} chương`}>
-        <nav className="reader-range-nav reader-range-nav-top" aria-label="Chuyển nhóm chương phía trên">
-          <a className={!previousNumber ? "disabled" : ""} aria-disabled={!previousNumber} href={previousNumber ? chapterHref(previousNumber) : undefined} onClick={event => handleRangeLink(event, previousNumber, false)}>
-            ← <span>{settings.chaptersPerPage > 1 ? `${settings.chaptersPerPage} chương trước` : "Chương trước"}</span>
-          </a>
-          <button onClick={() => setDrawer(true)}>☷ <span>Mục lục</span></button>
-          <a className={!nextNumber ? "disabled" : ""} aria-disabled={!nextNumber} href={nextNumber ? chapterHref(nextNumber) : undefined} onClick={event => handleRangeLink(event, nextNumber, true)}>
-            <span>{settings.chaptersPerPage > 1 ? `${settings.chaptersPerPage} chương sau` : "Chương sau"}</span> →
-          </a>
-        </nav>
-        {chapters.map((displayedChapter, chapterIndex) => (
-          <section
-            className="reader-chapter-block"
-            data-reader-chapter={displayedChapter.number}
-            key={displayedChapter.id}
-          >
-            <div className="chapter-heading">
-              <span>CHƯƠNG {displayedChapter.number}</span>
-              {chapterIndex === 0 ? <h1>{displayedChapter.title}</h1> : <h2>{displayedChapter.title}</h2>}
-              <p>Thời gian đọc ước tính · {Math.max(4, Math.round(displayedChapter.content.join(" ").length / 900))} phút</p>
-              {chapterIndex === 0 && displayedChapter.audio && !audioActive && (
-                <button className="listen-chapter" onClick={() => setAudioActive(true)}>
-                  ▷ Nghe chương này
-                </button>
-              )}
-              {speech.supported ? (
-                <button
-                  className="listen-chapter speech-listen-button"
-                  onClick={() => speech.start({
-                    book,
-                    chapter: displayedChapter,
-                    paragraphIndex: progressStorage.getSpeech(book.id)?.chapterNumber === displayedChapter.number
-                      ? progressStorage.getSpeech(book.id)?.paragraphIndex
-                      : 0
-                  })}
-                >
-                  ◖))) {progressStorage.getSpeech(book.id)?.chapterNumber === displayedChapter.number ? "Tiếp tục bằng giọng thiết bị" : "Đọc bằng giọng thiết bị"}
-                </button>
-              ) : chapterIndex === 0 ? (
-                <p className="speech-unavailable">Trình duyệt này không hỗ trợ giọng đọc của thiết bị.</p>
-              ) : null}
-            </div>
+      <div className="reading-column">
+        <article key={`${book.id}:${number}`} lang="vi" aria-label={`Nội dung ${chapters.length} chương`}>
+          {chapters.map((displayedChapter, chapterIndex) => (
+            <section
+              className="reader-chapter-block"
+              data-reader-chapter={displayedChapter.number}
+              key={displayedChapter.id}
+            >
+              <div className="chapter-heading">
+                {chapterIndex === 0 ? <h1>{displayedChapter.title}</h1> : <h2>{displayedChapter.title}</h2>}
+              </div>
 
-            <div className="story-text">
-              {displayedChapter.content.map((paragraph, paragraphIndex) => (
-                <p
-                  className={`${paragraphIndex === 0 ? "dropcap" : ""} ${speech.chapter?.id === displayedChapter.id && speech.paragraphIndex === paragraphIndex ? "speech-current" : ""}`}
-                  key={paragraphIndex}
-                  data-paragraph-index={paragraphIndex}
-                >
-                  {paragraph}
-                </p>
-              ))}
-            </div>
-          </section>
-        ))}
+              <div className="story-text">
+                {displayedChapter.content.map((paragraph, paragraphIndex) => (
+                  <p
+                    className={paragraphIndex === 0 ? "dropcap" : ""}
+                    key={paragraphIndex}
+                    data-paragraph-index={paragraphIndex}
+                  >
+                    {paragraph}
+                  </p>
+                ))}
+              </div>
+            </section>
+          ))}
+        </article>
 
         <section className="chapter-end">
           <span>ĐÃ HIỂN THỊ ĐẾN CHƯƠNG {chapters[chapters.length - 1].number}</span>
@@ -364,56 +366,7 @@ export function ReaderPage() {
             </a>
           </nav>
         </section>
-      </article>
-      {audioActive && chapter.audio && (
-        <AudioPlayer
-          key={chapter.id}
-          book={book}
-          chapter={chapter}
-          initial={initialAudio}
-          onClose={() => setAudioActive(false)}
-          onEnded={() => {
-            if (nextNumber) go(nextNumber);
-          }}
-          onPrev={previousNumber ? () => go(previousNumber) : undefined}
-          onNext={nextNumber ? () => go(nextNumber) : undefined}
-        />
-      )}
-
-      {audioActive && !chapter.audio && (
-        <div className="audio-player-warning-banner" style={{
-          position: "fixed",
-          bottom: 0,
-          left: 0,
-          right: 0,
-          background: "var(--danger-bg)",
-          color: "var(--danger-text)",
-          padding: "15px 20px",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          zIndex: 1000,
-          boxShadow: "0 -4px 10px rgba(0,0,0,0.3)",
-          fontFamily: "var(--font-sans, system-ui)"
-        }}>
-          <span>Chương này không hỗ trợ tệp âm thanh nghe đọc.</span>
-          <button
-            onClick={() => setAudioActive(false)}
-            style={{
-              background: "rgba(255,255,255,0.15)",
-              border: "none",
-              color: "white",
-              padding: "5px 12px",
-              borderRadius: "4px",
-              cursor: "pointer",
-              fontSize: "13px"
-            }}
-          >
-            Đóng
-          </button>
-        </div>
-      )}
-
+      </div>
       <nav className="mobile-chapter-nav" aria-label="Chuyển nhóm chương trên thiết bị di động">
         <a className={!previousNumber ? "disabled" : ""} aria-disabled={!previousNumber} href={previousNumber ? chapterHref(previousNumber) : undefined} onClick={event => handleRangeLink(event, previousNumber, false)}>←</a>
         <button onClick={() => setDrawer(true)}>Chương {number}⌄</button>

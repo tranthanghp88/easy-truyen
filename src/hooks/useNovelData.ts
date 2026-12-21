@@ -159,13 +159,21 @@ export function useChapter(bookId?: string, chapterNumber?: number) {
   return { chapter, isLoading, error: error || derivedError };
 }
 
-export function useChapterRange(bookId?: string, startNumber?: number, count = 1, totalChapters?: number) {
+export function useChapterRange(bookId?: string, startNumber?: number, count = 1, totalChapters?: number, chapterCount?: number) {
   const validStart = startNumber !== undefined && Number.isInteger(startNumber) && startNumber >= 1;
+  const pageSize = Math.max(1, count);
+  const isSparse = totalChapters !== undefined && chapterCount !== undefined && chapterCount < totalChapters;
   const endNumber = validStart
-    ? Math.min(totalChapters ?? startNumber!, startNumber! + Math.max(1, count) - 1)
+    ? Math.min(totalChapters ?? startNumber!, startNumber! + pageSize - 1)
     : 0;
-  const requestKey = `${bookId ?? ""}:${startNumber ?? ""}:${endNumber}`;
-  const [result, setResult] = useState<{ key: string; chapters: Chapter[]; error: Error | null }>({
+  const requestKey = `${bookId ?? ""}:${startNumber ?? ""}:${endNumber}:${pageSize}:${chapterCount ?? ""}`;
+  const [result, setResult] = useState<{
+    key: string;
+    chapters: Chapter[];
+    previousNumber?: number;
+    nextNumber?: number;
+    error: Error | null;
+  }>({
     key: "",
     chapters: [],
     error: null
@@ -174,24 +182,47 @@ export function useChapterRange(bookId?: string, startNumber?: number, count = 1
   useEffect(() => {
     if (!bookId || !validStart || startNumber === undefined) return;
     let active = true;
-    const numbers = Array.from({ length: endNumber - startNumber + 1 }, (_, index) => startNumber + index);
-    Promise.all(numbers.map(chapterNumber => novelRepository.getChapter(bookId, chapterNumber)))
-      .then(values => {
+    const load = async () => {
+      let numbers: number[];
+      let previousNumber: number | undefined;
+      let nextNumber: number | undefined;
+      if (isSparse) {
+        const catalog = await novelRepository.listChapters(bookId, { offset: 0, limit: Math.max(1, chapterCount ?? 1) });
+        const startIndex = catalog.items.findIndex(chapter => chapter.number === startNumber);
+        if (startIndex < 0) throw new Error(`Chương ${startNumber} không tồn tại trong truyện này.`);
+        const selected = catalog.items.slice(startIndex, startIndex + pageSize);
+        numbers = selected.map(chapter => chapter.number);
+        previousNumber = startIndex > 0
+          ? catalog.items[Math.max(0, startIndex - pageSize)]?.number
+          : undefined;
+        nextNumber = catalog.items[startIndex + selected.length]?.number;
+      } else {
+        numbers = Array.from({ length: endNumber - startNumber + 1 }, (_, index) => startNumber + index);
+        previousNumber = startNumber > 1 ? Math.max(1, startNumber - pageSize) : undefined;
+        nextNumber = totalChapters !== undefined && endNumber < totalChapters ? endNumber + 1 : undefined;
+      }
+      const values = await Promise.all(numbers.map(chapterNumber => novelRepository.getChapter(bookId, chapterNumber)));
+      return { numbers, values, previousNumber, nextNumber };
+    };
+    load()
+      .then(({ numbers, values, previousNumber, nextNumber }) => {
         if (!active) return;
         const loaded = values.filter((value): value is Chapter => Boolean(value));
         if (loaded.length !== numbers.length) throw new Error("Một hoặc nhiều chương trong khoảng này chưa có nội dung.");
-        setResult({ key: requestKey, chapters: loaded, error: null });
+        setResult({ key: requestKey, chapters: loaded, previousNumber, nextNumber, error: null });
       })
       .catch(err => {
         if (!active) return;
         setResult({ key: requestKey, chapters: [], error: err instanceof Error ? err : new Error(String(err)) });
       });
     return () => { active = false; };
-  }, [bookId, startNumber, endNumber, requestKey, validStart]);
+  }, [bookId, startNumber, endNumber, requestKey, validStart, isSparse, chapterCount, pageSize, totalChapters]);
 
   const isCurrent = result.key === requestKey;
   return {
     chapters: isCurrent ? result.chapters : [],
+    previousNumber: isCurrent ? result.previousNumber : undefined,
+    nextNumber: isCurrent ? result.nextNumber : undefined,
     isLoading: Boolean(bookId) && validStart && !isCurrent,
     error: isCurrent ? result.error : null
   };

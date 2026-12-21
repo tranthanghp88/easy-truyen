@@ -29,11 +29,8 @@ function isLocale(val: unknown): val is string {
     /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(val);
 }
 
-export function validateReadingProgressPayload(payload: unknown): payload is ReadingProgressPayload {
-  if (!payload || typeof payload !== "object") return false;
-  const p = payload as Record<string, unknown>;
+function hasReadingPosition(p: Record<string, unknown>): boolean {
   return (
-    isStableId(p.chapterId) &&
     typeof p.chapterNumber === "number" &&
     Number.isInteger(p.chapterNumber) &&
     p.chapterNumber >= 1 &&
@@ -46,10 +43,29 @@ export function validateReadingProgressPayload(payload: unknown): payload is Rea
     typeof p.paragraphOffset === "number" &&
     p.paragraphOffset >= 0 &&
     typeof p.paragraphFingerprint === "string" &&
-    p.paragraphFingerprint.trim() !== "" &&
+    p.paragraphFingerprint.trim() !== ""
+  );
+}
+
+export function validateReadingProgressPayload(payload: unknown): payload is ReadingProgressPayload {
+  if (!payload || typeof payload !== "object") return false;
+  const p = payload as Record<string, unknown>;
+  return (
+    isStableId(p.chapterId) &&
+    hasReadingPosition(p) &&
     isIsoDate(p.clientMutatedAt) &&
     (p.isExplicitJump === undefined || typeof p.isExplicitJump === "boolean")
   );
+}
+
+export function validateCloudReadingProgress(snapshot: unknown, bookId: string): boolean {
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return false;
+  const value = snapshot as Record<string, unknown>;
+  // Stored push responses use updatedAt and omit chapterId. Pull responses
+  // can carry clientMutatedAt instead. Only the position is applied locally.
+  return value.bookId === bookId &&
+    hasReadingPosition(value) &&
+    isIsoDate(value.updatedAt ?? value.clientMutatedAt);
 }
 
 export function validateSpeechProgressPayload(payload: unknown): payload is SpeechProgressPayload {

@@ -9,10 +9,16 @@ import {
 import { NotFoundError, NetworkError, DataIntegrityError } from "./errors";
 import { normalizeChapterContent } from "../utils/chapterContent";
 
+const MAX_CACHED_CONTENT_CHUNKS = 4;
+
 function joinUrl(base: string, path: string): string {
   const cleanBase = base.endsWith("/") ? base.slice(0, -1) : base;
   const cleanPath = path.startsWith("/") ? path.slice(1) : path;
   return `${cleanBase}/${cleanPath}`;
+}
+
+function withRevision(url: string, revision?: number): string {
+  return revision === undefined ? url : `${url}?revision=${revision}`;
 }
 
 export class JsonNovelRepository implements NovelRepository {
@@ -20,6 +26,7 @@ export class JsonNovelRepository implements NovelRepository {
   private bookManifestPromises = new Map<string, Promise<BookManifest>>(); // key: slug
   private catalogPromises = new Map<string, Promise<ChapterMetadata[]>>(); // key: "slug:chunkNum"
   private contentPromises = new Map<string, Promise<Record<string, string[]>>>(); // key: "slug:chunkNum"
+  private cachedContent = new Map<string, Record<string, string[]>>();
   private configPromise: Promise<string> | null = null;
 
   private idToSlugMap = new Map<string, string>();
@@ -78,7 +85,7 @@ export class JsonNovelRepository implements NovelRepository {
     if (this.libraryPromise) return this.libraryPromise;
 
     this.libraryPromise = this.getBaseUrlPromise()
-      .then(baseUrl => this.fetchJson<unknown>(joinUrl(baseUrl, "index.json"), { cache: "no-cache" }))
+      .then(baseUrl => this.fetchJson<unknown>(joinUrl(baseUrl, "index.json"), { cache: "no-store" }))
       .then(data => {
         const manifest = validateLibraryManifest(data);
         for (const b of manifest.books) {
@@ -116,7 +123,7 @@ export class JsonNovelRepository implements NovelRepository {
           if (bypassCache) {
             url += `?t=${Date.now()}`;
           }
-          return this.fetchJson<unknown>(url, { cache: "no-cache" });
+          return this.fetchJson<unknown>(url, { cache: "no-store" });
         })
         .then(data => {
           const manifest = validateBookManifest(data);
@@ -147,7 +154,7 @@ export class JsonNovelRepository implements NovelRepository {
         .then(([baseUrl, manifest]) => {
           const hash = manifest.catalogChunks?.[String(chunkNumber)];
           const filename = hash ? `${chunkNumber}.${hash}.json` : `${chunkNumber}.json`;
-          return this.fetchJson<unknown>(joinUrl(baseUrl, `${slug}/catalog/${filename}`));
+          return this.fetchJson<unknown>(withRevision(joinUrl(baseUrl, `${slug}/catalog/${filename}`), manifest.revision));
         })
         .then(data => {
           const chunk = validateCatalogChunk(data, chunkNumber, bookId, catalogChunkSize, totalChapters);
@@ -170,23 +177,36 @@ export class JsonNovelRepository implements NovelRepository {
   ): Promise<Record<string, string[]>> {
     const slug = this.getSlug(bookIdOrSlug);
     const cacheKey = `${slug}:${chunkNumber}`;
+    const cached = this.cachedContent.get(cacheKey);
+    if (cached) {
+      this.cachedContent.delete(cacheKey);
+      this.cachedContent.set(cacheKey, cached);
+      return cached;
+    }
     let promise = this.contentPromises.get(cacheKey);
     if (!promise) {
       promise = Promise.all([this.getBaseUrlPromise(), this.getBookManifest(slug)])
         .then(([baseUrl, manifest]) => {
           const hash = manifest.contentChunks?.[String(chunkNumber)];
           const filename = hash ? `${chunkNumber}.${hash}.json` : `${chunkNumber}.json`;
-          return this.fetchJson<unknown>(joinUrl(baseUrl, `${slug}/chapters/${filename}`));
+          return this.fetchJson<unknown>(withRevision(joinUrl(baseUrl, `${slug}/chapters/${filename}`), manifest.revision));
         })
         .then(data => {
           const chunk = validateChapterContentChunk(data, chunkNumber, contentChunkSize, totalChapters);
-          return Object.fromEntries(Object.entries(chunk.chapters).map(([number, content]) => [
+          const content = Object.fromEntries(Object.entries(chunk.chapters).map(([number, content]) => [
             number, normalizeChapterContent(content)
           ]));
+          if (this.contentPromises.get(cacheKey) === promise) {
+            this.cachedContent.set(cacheKey, content);
+            if (this.cachedContent.size > MAX_CACHED_CONTENT_CHUNKS) {
+              const oldestKey = this.cachedContent.keys().next().value;
+              if (oldestKey !== undefined) this.cachedContent.delete(oldestKey);
+            }
+          }
+          return content;
         })
-        .catch(err => {
-          this.contentPromises.delete(cacheKey); // Allow retry on failure
-          throw err;
+        .finally(() => {
+          if (this.contentPromises.get(cacheKey) === promise) this.contentPromises.delete(cacheKey);
         });
       this.contentPromises.set(cacheKey, promise);
     }
@@ -198,12 +218,14 @@ export class JsonNovelRepository implements NovelRepository {
     const slug = manifest.book.slug;
     const catalogChunkSize = manifest.catalogChunkSize;
     const totalChapters = manifest.book.totalChapters;
+    const chapterCount = manifest.book.chapterCount ?? totalChapters;
+    const isSparse = chapterCount < totalChapters;
 
     const query = options.query?.toLowerCase() || "";
     let allMetadata: ChapterMetadata[] = [];
 
-    if (query) {
-      // Fetch all catalog chunks for client-side search
+    if (query || isSparse) {
+      // Search and sparse books need the actual ordered catalog before row-based pagination.
       const chunksCount = Math.ceil(totalChapters / catalogChunkSize);
       const promises = [];
       for (let c = 1; c <= chunksCount; c++) {
@@ -235,7 +257,7 @@ export class JsonNovelRepository implements NovelRepository {
       : allMetadata;
 
     let sliceStart = 0;
-    if (!query) {
+    if (!query && !isSparse) {
       const startChunk = Math.ceil((options.offset + 1) / catalogChunkSize);
       const chunkOffset = (startChunk - 1) * catalogChunkSize;
       sliceStart = options.offset - chunkOffset;
@@ -246,13 +268,12 @@ export class JsonNovelRepository implements NovelRepository {
     const offset = Math.max(0, options.offset);
     const limit = Math.max(1, options.limit);
     const sliced = filtered.slice(sliceStart, sliceStart + limit);
-    const hasNext = query
-      ? offset + limit < filtered.length
-      : offset + limit < totalChapters;
+    const actualTotal = query ? filtered.length : chapterCount;
+    const hasNext = offset + limit < actualTotal;
 
     return {
       items: sliced,
-      total: query ? filtered.length : totalChapters,
+      total: actualTotal,
       offset,
       limit,
       hasNext
@@ -311,17 +332,19 @@ export class JsonNovelRepository implements NovelRepository {
 
     if (idx > 0) {
       prev = catalogChapters[idx - 1];
-    } else if (chunkNumber > 1) {
-      const prevCatalog = await this.getCatalogChunk(slug, chunkNumber - 1, manifest.book.id, catalogChunkSize, totalChapters);
-      prev = prevCatalog[prevCatalog.length - 1];
+    } else {
+      for (let candidate = chunkNumber - 1; candidate >= 1 && !prev; candidate--) {
+        const prevCatalog = await this.getCatalogChunk(slug, candidate, manifest.book.id, catalogChunkSize, totalChapters);
+        prev = prevCatalog[prevCatalog.length - 1];
+      }
     }
 
     if (idx < catalogChapters.length - 1) {
       next = catalogChapters[idx + 1];
     } else {
       const lastChunkNum = Math.ceil(totalChapters / catalogChunkSize);
-      if (chunkNumber < lastChunkNum) {
-        const nextCatalog = await this.getCatalogChunk(slug, chunkNumber + 1, manifest.book.id, catalogChunkSize, totalChapters);
+      for (let candidate = chunkNumber + 1; candidate <= lastChunkNum && !next; candidate++) {
+        const nextCatalog = await this.getCatalogChunk(slug, candidate, manifest.book.id, catalogChunkSize, totalChapters);
         next = nextCatalog[0];
       }
     }
@@ -358,6 +381,9 @@ export class JsonNovelRepository implements NovelRepository {
       if (key.startsWith(`${cleanSlug}:`)) {
         this.contentPromises.delete(key);
       }
+    }
+    for (const key of this.cachedContent.keys()) {
+      if (key.startsWith(`${cleanSlug}:`)) this.cachedContent.delete(key);
     }
     this.libraryPromise = null;
   }

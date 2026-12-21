@@ -311,6 +311,99 @@ test("JsonNovelRepository - Catalog gaps and chunk boundaries", async () => {
   }
 });
 
+test("JsonNovelRepository - hosted sparse ranges keep source chapter numbers", async () => {
+  const repo = new JsonNovelRepository();
+  const originalFetch = global.fetch;
+  const laterChapters = Array.from({ length: 40 }, (_, index) => {
+    const number = 501 + index;
+    return { id: `c-${number}`, bookId: "sparse-book", number, slug: `chuong-${number}`, title: `Chương ${number}` };
+  });
+
+  global.fetch = async (input: RequestInfo | URL) => {
+    const url = input.toString();
+    if (url.endsWith("/manifest.json")) return new Response(JSON.stringify({
+      schemaVersion: "1.0.0",
+      book: {
+        id: "sparse-book", slug: "sparse-book", title: "Sparse Book", author: "Author",
+        description: "", cover: "cover", status: "ongoing", totalChapters: 540, chapterCount: 41,
+        tags: [], updatedAt: "2026-10-29T00:00:00.000Z", hasAudio: false, color: "blue"
+      },
+      catalogChunkSize: 500,
+      contentChunkSize: 50
+    }));
+    if (url.endsWith("/catalog/1.json")) return new Response(JSON.stringify({
+      schemaVersion: "1.0.0", chunkNumber: 1,
+      chapters: [{ id: "c-1", bookId: "sparse-book", number: 1, slug: "chuong-1", title: "Chương 1" }]
+    }));
+    if (url.endsWith("/catalog/2.json")) return new Response(JSON.stringify({
+      schemaVersion: "1.0.0", chunkNumber: 2, chapters: laterChapters
+    }));
+    if (url.endsWith("/chapters/11.json")) return new Response(JSON.stringify({
+      schemaVersion: "1.0.0", chunkNumber: 11,
+      chapters: { "501": ["Đoạn một.\n\nĐoạn hai."] }
+    }));
+    return new Response("Not Found", { status: 404 });
+  };
+
+  try {
+    const chapter = await repo.getChapter("sparse-book", 501);
+    assert.equal(chapter?.number, 501);
+    assert.deepEqual(chapter?.content, ["Đoạn một.", "Đoạn hai."]);
+
+    const page = await repo.listChapters("sparse-book", { offset: 0, limit: 100 });
+    assert.equal(page.total, 41);
+    assert.equal(page.items.length, 41);
+    assert.deepEqual([page.items[0].number, page.items[1].number, page.items.at(-1)?.number], [1, 501, 540]);
+
+    const adjacent = await repo.getAdjacentChapters("sparse-book", 1);
+    assert.equal(adjacent.next?.number, 501);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("JsonNovelRepository retains recent chapter chunks and refetches evicted chunks", async () => {
+  const repo = new JsonNovelRepository();
+  const originalFetch = global.fetch;
+  const manifest = validateBookManifest(readFixtureFile("truyen-a01-export/manifest.json"));
+  const contentRequests = new Map<number, number>();
+  global.fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith("/manifest.json")) return Response.json({
+      ...manifest, book: { ...manifest.book, totalChapters: 5 }, contentChunkSize: 1
+    });
+    if (url.endsWith("/catalog/1.json")) return Response.json({
+      schemaVersion: "1.0.0", chunkNumber: 1,
+      chapters: Array.from({ length: 5 }, (_, index) => {
+        const number = index + 1;
+        return { id: `ch-${number}`, bookId: manifest.book.id, number, slug: `chuong-${number}`, title: `Chương ${number}` };
+      })
+    });
+    const match = /\/chapters\/(\d+)\.json$/.exec(url);
+    assert.ok(match);
+    const number = Number(match[1]);
+    contentRequests.set(number, (contentRequests.get(number) ?? 0) + 1);
+    return Response.json({
+      schemaVersion: "1.0.0", chunkNumber: number,
+      chapters: { [number]: ["Đoạn một.\n\nĐoạn hai."] }
+    });
+  };
+
+  try {
+    const read = (number: number) => repo.getChapter(manifest.book.slug, number);
+    await Promise.all([read(1), read(1)]);
+    for (const number of [2, 3, 4, 1, 5]) await read(number);
+    assert.equal(contentRequests.get(1), 1);
+    assert.deepEqual((await read(2))?.content, ["Đoạn một.", "Đoạn hai."]);
+    assert.equal(contentRequests.get(2), 2);
+    repo.invalidateBook(manifest.book.slug);
+    await read(2);
+    assert.equal(contentRequests.get(2), 3);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
 test("LocalStorage Validators - reading progress validation", () => {
   const originalGet = global.localStorage?.getItem;
   const originalSet = global.localStorage?.setItem;

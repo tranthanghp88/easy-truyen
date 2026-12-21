@@ -62,6 +62,14 @@ export function validateBook(data: unknown): Book {
   if (typeof data.totalChapters !== "number" || !Number.isInteger(data.totalChapters) || data.totalChapters < 0) {
     throw new SchemaValidationError("Book totalChapters must be a non-negative integer");
   }
+  if (data.chapterCount !== undefined && (
+    typeof data.chapterCount !== "number" ||
+    !Number.isInteger(data.chapterCount) ||
+    data.chapterCount < 0 ||
+    data.chapterCount > data.totalChapters
+  )) {
+    throw new SchemaValidationError("Book chapterCount must be an integer between 0 and totalChapters");
+  }
   if (!Array.isArray(data.tags) || data.tags.some(t => typeof t !== "string" || !t.trim())) {
     throw new SchemaValidationError("Book tags must be an array of non-empty strings");
   }
@@ -84,6 +92,7 @@ export function validateBook(data: unknown): Book {
     cover: data.cover,
     status: data.status,
     totalChapters: data.totalChapters,
+    ...(data.chapterCount !== undefined ? { chapterCount: data.chapterCount } : {}),
     tags: data.tags as string[],
     updatedAt: data.updatedAt,
     hasAudio: data.hasAudio,

@@ -17,7 +17,7 @@ import {
 import { generateUuid } from "./syncDevice";
 import { getAuthGeneration } from "./syncTab";
 import {
-  validateReadingProgressPayload,
+  validateCloudReadingProgress,
   validateSpeechProgressPayload,
   validateChapterStatePayload,
   validateBookmarkPayload,
@@ -45,10 +45,10 @@ export interface ResolveResult {
   newMutationId?: string;
 }
 
-function validateCloudPayload(domain: SyncDomain, payload: unknown): boolean {
+function validateCloudPayload(domain: SyncDomain, entityKey: string, payload: unknown): boolean {
   if (!payload || typeof payload !== "object") return false;
   switch (domain) {
-    case "reading-progress": return validateReadingProgressPayload(payload);
+    case "reading-progress": return validateCloudReadingProgress(payload, entityKey);
     case "speech-progress": return validateSpeechProgressPayload(payload);
     case "chapter-state": return validateChapterStatePayload(payload);
     case "bookmark": return validateBookmarkPayload(payload);
@@ -86,7 +86,7 @@ export async function resolveKeepCloud(userId: string, tabId: string, target: Co
     const conflict = assertExactConflict(userId, target);
     const mutation = getAllMutationsForUser(userId).find((m) => m.mutationId === target.mutationId && m.status === "blocked");
     if (!mutation || mutation.domain !== target.domain || mutation.entityKey !== target.entityKey) throw new Error("blocked-mutation-not-found");
-    if (!validateCloudPayload(target.domain, conflict.cloudValue)) throw new Error("cloud-value-invalid");
+    if (!validateCloudPayload(target.domain, target.entityKey, conflict.cloudValue)) throw new Error("cloud-value-invalid");
     assertReceiptIntent(userId, mutation);
     const registry = JSON.parse(captureConflictStoreSnapshot(userId).raw ?? "{}");
     delete registry[`${target.domain}:${target.entityKey}`];

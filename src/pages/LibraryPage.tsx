@@ -6,7 +6,7 @@ import { useBooks } from "../hooks/useNovelData";
 import { progressStorage, getPersistenceMode } from "../services/storage";
 import type { Book, ReadingProgressV2, HistoryEntry } from "../types/models";
 
-type Filter = "all" | "reading" | "completed" | "audio";
+type Filter = "all" | "reading" | "completed";
 type Sort = "recent-read" | "updated" | "az";
 
 export function LibraryPage() {
@@ -69,7 +69,6 @@ export function LibraryPage() {
       .filter(book => {
         if (filter === "all") return true;
         if (filter === "completed") return book.status === "completed";
-        if (filter === "audio") return book.hasAudio;
         if (filter === "reading") return Boolean(progress[book.id]);
         return true;
       })
@@ -196,8 +195,7 @@ export function LibraryPage() {
           {([
             ["all", "Tất cả"],
             ["reading", "Đang đọc"],
-            ["completed", "Hoàn thành"],
-            ["audio", "Có audio"]
+            ["completed", "Hoàn thành"]
           ] as const).map(([value, label]) => (
             <button
               className={filter === value ? "active" : ""}
@@ -218,7 +216,7 @@ export function LibraryPage() {
               <small>
                 {book.status === "completed"
                   ? "Hoàn thành"
-                  : `${book.totalChapters.toLocaleString("vi-VN")} chương`}
+                  : `${(book.chapterCount ?? book.totalChapters).toLocaleString("vi-VN")} chương`}
               </small>
             </Link>
           ))}
@@ -249,12 +247,6 @@ function ContinueSection({ book, progress }: { book: Book; progress?: ReadingPro
     progressPercent: 0,
     updatedAt: ""
   };
-  const audio = progressStorage.getAudio(book.id) ?? {
-    chapterNumber: 1,
-    currentTime: 0,
-    duration: 1122
-  };
-  const speech = progressStorage.getSpeech(book.id);
   return (
     <section className="continue-section">
       <div className="section-heading">
@@ -268,18 +260,13 @@ function ContinueSection({ book, progress }: { book: Book; progress?: ReadingPro
         <div className="continue-main">
           <h2>{book.title}</h2>
           <p className="book-author">
-            {book.author} · {book.totalChapters.toLocaleString("vi-VN")} chương
+            {book.author} · {(book.chapterCount ?? book.totalChapters).toLocaleString("vi-VN")} chương
             </p>
           <div className="dual-state">
             <div>
               <span>ĐỌC ĐẾN</span>
               <strong>Chương {reading.chapterNumber}</strong>
               <small>{Math.round(reading.progressPercent)}% chương</small>
-            </div>
-            <div>
-              <span>NGHE ĐẾN</span>
-              <strong>Chương {speech?.chapterNumber ?? audio.chapterNumber}</strong>
-              <small>{speech ? `Giọng thiết bị · đoạn ${speech.paragraphIndex + 1}/${speech.paragraphCount}` : `${Math.floor(audio.currentTime / 60)}:${String(Math.floor(audio.currentTime % 60)).padStart(2, "0")} / ${Math.floor(audio.duration / 60)}:${String(Math.floor(audio.duration % 60)).padStart(2, "0")}`}</small>
             </div>
           </div>
           <div className="button-row">
@@ -289,21 +276,6 @@ function ContinueSection({ book, progress }: { book: Book; progress?: ReadingPro
             >
               Đọc tiếp <span>→</span>
             </Link>
-            {speech ? (
-              <Link
-                className="ghost-button"
-                to={`/truyen/${book.slug}/chuong-${speech.chapterNumber}?speech=1`}
-              >
-                ◖))) Tiếp tục nghe
-              </Link>
-            ) : book.hasAudio && (
-              <Link
-                className="ghost-button"
-                to={`/truyen/${book.slug}/chuong-${audio.chapterNumber}?audio=1`}
-              >
-                ▷ Nghe tiếp
-              </Link>
-            )}
           </div>
         </div>
       </article>

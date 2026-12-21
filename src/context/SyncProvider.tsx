@@ -59,7 +59,6 @@ export function SyncProvider({ children, testTransport }: SyncProviderProps) {
 
   const engineRef = useRef<SyncEngine | null>(null);
   const currentUserIdRef = useRef<string | null>(null);
-  const autoOpenedRef = useRef(false);
 
   const [scopeVersion, setScopeVersion] = useState(0);
 
@@ -95,7 +94,6 @@ export function SyncProvider({ children, testTransport }: SyncProviderProps) {
         setSummary(EMPTY_SUMMARY);
         setConflicts([]);
         setIsConflictCenterOpen(false);
-        autoOpenedRef.current = false;
       }
     });
 
@@ -119,12 +117,7 @@ export function SyncProvider({ children, testTransport }: SyncProviderProps) {
       const reloadConflicts = () => {
         if (!active) return;
         try {
-          const list = listConflicts(userId);
-          setConflicts(list);
-          if (list.length > 0 && !autoOpenedRef.current) {
-            autoOpenedRef.current = true;
-            setIsConflictCenterOpen(true);
-          }
+          setConflicts(listConflicts(userId));
         } catch {
           setSyncStatus("disabled");
           setResolutionError("Dữ liệu xung đột bị hỏng. Đồng bộ đã dừng để bảo vệ dữ liệu.");

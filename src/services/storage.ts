@@ -778,7 +778,7 @@ export const progressStorage = {
     return validateReadingProgressMapV2(read(KEYS.reading))[bookId];
   },
 
-  saveReading(value: ReadingProgressV2): boolean {
+  saveReading(value: ReadingProgressV2, source: "automatic" | "navigation" = "navigation"): boolean {
     migrateProgressV1ToV2();
     const previousRaw = localStorage.getItem(KEYS.reading);
     const all = validateReadingProgressMapV2(read(KEYS.reading));
@@ -799,7 +799,8 @@ export const progressStorage = {
           value.paragraphOffset ?? 0,
           value.paragraphFingerprint ?? "",
           value.updatedAt,
-          previousRaw
+          previousRaw,
+          source
         ).catch((err) => console.error("Sync error in saveReading:", err));
       }
       return true;

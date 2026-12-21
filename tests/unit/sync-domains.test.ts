@@ -196,6 +196,19 @@ test("Reading progress converts percent and detects rewind from the pre-write sn
   });
   await new Promise((resolve) => setTimeout(resolve, 20));
   progressStorage.saveReading({
+    bookId: "stars", chapterNumber: 1, progressPercent: 75,
+    paragraphIndex: 7, paragraphOffset: 0, paragraphFingerprint: "p7",
+    updatedAt: new Date().toISOString(),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Restoring the reader can measure a smaller viewport offset without a user jump.
+  progressStorage.saveReading({
+    bookId: "stars", chapterNumber: 1, progressPercent: 70,
+    paragraphIndex: 7, paragraphOffset: 0, paragraphFingerprint: "p7",
+    updatedAt: new Date().toISOString(),
+  }, "automatic");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  progressStorage.saveReading({
     bookId: "stars", chapterNumber: 1, progressPercent: 25,
     paragraphIndex: 2, paragraphOffset: 0, paragraphFingerprint: "p2",
     updatedAt: new Date().toISOString(),
@@ -203,10 +216,12 @@ test("Reading progress converts percent and detects rewind from the pre-write sn
   await new Promise((resolve) => setTimeout(resolve, 20));
 
   const ready = await syncOutbox.listReady("user-progress", new Date());
-  assert.strictEqual(ready.length, 2);
-  assert.strictEqual((ready[0].payload as any).progressPercent, 0.6);
-  assert.strictEqual(ready[1].explicitIntent, "rewind");
-  assert.strictEqual((ready[1].payload as any).progressPercent, 0.25);
+  assert.strictEqual(ready.length, 4);
+  assert.deepStrictEqual(ready.map(({ payload }) => {
+    const reading = payload as { progressPercent: number; isExplicitJump: boolean };
+    return [reading.progressPercent, reading.isExplicitJump];
+  }), [[0.6, false], [0.75, false], [0.7, false], [0.25, true]]);
+  assert.strictEqual(ready[3].explicitIntent, "rewind");
 });
 
 test("Corrupt metadata is preserved and enters recovery instead of resetting silently", () => {

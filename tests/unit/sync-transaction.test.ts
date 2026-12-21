@@ -9,6 +9,7 @@ import {
   validateLocalKeyNamespace,
 } from "../../src/services/syncTransaction";
 import type { SyncMutation } from "../../src/services/syncTypes";
+import { acquireWriteLock } from "../../src/services/syncWriteLock";
 
 // Mock localStorage for Node test environment
 const mockLocalStorage: Record<string, string> = {};
@@ -48,6 +49,64 @@ test("Transaction - namespace validation rules", () => {
 
   // Key has correct prefix but contains forbidden system string (fails suffix check)
   assert.throws(() => validateLocalKeyNamespace("user_123", "novel-reader:user:user_123:device-id:v1"), /approved user data domain/);
+});
+
+test("Write lock fallback releases its lease when Safari navigates away", async (t) => {
+  localStorage.clear();
+  const previousWindow = global.window;
+  const previousNavigator = global.navigator;
+  const events = new EventTarget();
+  Object.defineProperty(globalThis, "window", { configurable: true, value: events });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  t.after(() => {
+    Object.defineProperty(globalThis, "window", { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: previousNavigator });
+  });
+
+  let finish!: () => void;
+  const callbackFinished = new Promise<void>((resolve) => { finish = resolve; });
+  const lockPromise = acquireWriteLock("user_123", "tab-navigation", () => callbackFinished);
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  const leaseKey = "novel-reader:user:user_123:sync-write-lock:v1";
+  assert.notEqual(localStorage.getItem(leaseKey), null);
+  events.dispatchEvent(new Event("pagehide"));
+  assert.equal(localStorage.getItem(leaseKey), null);
+
+  finish();
+  await lockPromise;
+});
+
+test("Write lock fallback never acquires a queued lease after Safari leaves", async (t) => {
+  localStorage.clear();
+  const previousWindow = global.window;
+  const previousNavigator = global.navigator;
+  const events = new EventTarget();
+  Object.defineProperty(globalThis, "window", { configurable: true, value: events });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  t.after(() => {
+    Object.defineProperty(globalThis, "window", { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: previousNavigator });
+  });
+
+  const leaseKey = "novel-reader:user:user_123:sync-write-lock:v1";
+  localStorage.setItem(leaseKey, JSON.stringify({
+    formatVersion: 1,
+    ownerTabId: "older-tab",
+    lockToken: "older-token",
+    acquiredAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 10_000).toISOString(),
+  }));
+
+  const waitingLock = acquireWriteLock("user_123", "leaving-tab", () => {
+    throw new Error("callback must not run after pagehide");
+  });
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  events.dispatchEvent(new Event("pagehide"));
+  localStorage.removeItem(leaseKey);
+
+  await assert.rejects(waitingLock, /page is leaving/);
+  assert.equal(localStorage.getItem(leaseKey), null);
 });
 
 test("Transaction - commitLocalAndEnqueue successful execution", async () => {

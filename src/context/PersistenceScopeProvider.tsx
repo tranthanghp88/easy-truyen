@@ -7,6 +7,7 @@ import { applyTheme } from "../themes/registry";
 import { recoverDurableWrites } from "../services/anonymousDataReceipts";
 import { acquireWriteLock } from "../services/syncWriteLock";
 import { currentTabId } from "../services/syncTab";
+import { isReaderDocumentContinuation, isReaderDocumentPath } from "../services/readerDocumentNavigation";
 
 type ScopeState =
   | { status: "loading" }
@@ -97,6 +98,20 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
     }, 12000);
     const initialize = async () => {
     try {
+      const currentPath = `${window.location.pathname}${window.location.search}`;
+      if (isReaderDocumentContinuation(currentPath, targetIdentity)) {
+        setStorageScope(target);
+        setPersistenceMode("read-write");
+        applyTheme(progressStorage.getThemeId());
+        window.clearTimeout(initializationTimeoutId);
+        queueMicrotask(() => {
+          if (!active) return;
+          lastAttemptedIdentityRef.current = targetIdentity;
+          lastErrorIdentityRef.current = null;
+          setScopeState({ status: "ready", identity: targetIdentity });
+        });
+        return;
+      }
       await recoverMigrationHandoffs();
       if (!active) return;
       if (target.kind === "user" || target.kind === "local") {
@@ -138,10 +153,20 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
               : undefined,
         });
       });
-    } catch {
+    } catch (error) {
+      console.error("Persistence scope initialization failed:", error);
       window.clearTimeout(initializationTimeoutId);
       queueMicrotask(() => {
         if (active) {
+          if (isReaderDocumentPath(window.location.pathname)) {
+            setStorageScope(target);
+            setPersistenceMode("recovery");
+            applyTheme("light");
+            lastAttemptedIdentityRef.current = targetIdentity;
+            lastErrorIdentityRef.current = null;
+            setScopeState({ status: "ready", identity: targetIdentity });
+            return;
+          }
           lastErrorIdentityRef.current = targetIdentity;
           setScopeState({ status: "error", message: "Không thể chuẩn bị dữ liệu trên thiết bị. Dữ liệu cũ vẫn được giữ nguyên." });
         }

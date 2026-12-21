@@ -2,14 +2,22 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
+import { novelRepository } from "./data/repository";
 import "./styles/globals.css";
 import "./styles/production.css";
 
 import { sanitizeError } from "./components/ErrorBoundary";
 
-window.addEventListener("pageshow", (event) => {
-  if (event.persisted) window.location.reload();
-});
+// Chapter data is public. Start fetching it while account storage is opening.
+const readerRoute = /^\/truyen\/([a-z0-9-]+)\/chuong-(\d+)\/?$/.exec(window.location.pathname);
+if (readerRoute) {
+  const chapterNumber = Number(readerRoute[2]);
+  if (Number.isSafeInteger(chapterNumber) && chapterNumber > 0) {
+    void novelRepository.getChapter(readerRoute[1], chapterNumber).catch(() => {
+      // The reader's normal load retries failed requests and displays errors.
+    });
+  }
+}
 
 if (import.meta.env.DEV) {
   void import("./testing/e2eSyncBridge").then(({ installE2eSyncBridge }) => installE2eSyncBridge());

@@ -31,7 +31,7 @@ import type { SyncMutation } from "../../src/services/syncTypes";
 
 const VALID_DEV_UUID = "550e8400-e29b-41d4-a716-446655440000";
 
-test("Conflict Resolver - resolveKeepCloud applies cloud value and clears outbox/conflict", async () => {
+test("Conflict Resolver - Keep Cloud applies a stored push snapshot and clears outbox/conflict", async () => {
   localStorage.clear();
   const userId = "user-conflict-1";
   const tabId = "tab-conflict-1";
@@ -70,34 +70,34 @@ test("Conflict Resolver - resolveKeepCloud applies cloud value and clears outbox
 
   const cloudVal = {
     bookId: "book-keep",
-    chapterId: generateUuid(),
-    chapterNumber: 5,
-    progressPercent: 0.9,
-    paragraphIndex: 10,
+    chapterNumber: 186,
+    progressPercent: 0.013,
+    paragraphIndex: 2,
     paragraphOffset: 0.5,
     paragraphFingerprint: "fp-cloud",
-    clientMutatedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
   };
 
-  await saveConflict(userId, {
-    domain: "reading-progress",
+  const snapshot = {
+    domain: "reading-progress" as const,
     entityKey: "book-keep",
     mutationId,
     localValue: blockedMutation.payload,
     cloudValue: cloudVal,
     serverRevision: 4,
     blockedAt: new Date().toISOString(),
-  });
+  };
+  const target = { domain: snapshot.domain, entityKey: snapshot.entityKey, mutationId, serverRevision: 4 };
+  await saveConflict(userId, { ...snapshot, cloudValue: { ...cloudVal, bookId: "another-book" } });
+  await assert.rejects(resolveKeepCloud(userId, tabId, target), /cloud-value-invalid/);
+  assert.strictEqual(localStorage.getItem(key), JSON.stringify(blockedMutation));
+  assert.strictEqual(listConflicts(userId).length, 1);
 
+  await saveConflict(userId, snapshot);
   const conflictsBefore = listConflicts(userId);
   assert.strictEqual(conflictsBefore.length, 1);
 
-  const res = await resolveKeepCloud(userId, tabId, {
-    domain: "reading-progress",
-    entityKey: "book-keep",
-    mutationId,
-    serverRevision: 4,
-  });
+  const res = await resolveKeepCloud(userId, tabId, target);
   assert.strictEqual(res.resolved, true);
   assert.strictEqual(res.action, "keep-cloud");
 
@@ -117,7 +117,7 @@ test("Conflict Resolver - resolveKeepCloud applies cloud value and clears outbox
   const rawProgress = localStorage.getItem(localProgressKey);
   assert.ok(rawProgress);
   const parsedProgress = JSON.parse(rawProgress);
-  assert.strictEqual(parsedProgress["book-keep"].chapterNumber, 5);
+  assert.deepStrictEqual(parsedProgress["book-keep"], { ...cloudVal, progressPercent: cloudVal.progressPercent * 100 });
 });
 
 test("Conflict Resolver - resolveUseDevice rebases mutation and clears conflict record", async () => {
@@ -216,7 +216,7 @@ test("Conflict Resolver - Keep Cloud restores local, metadata, outbox and confli
   await saveConflict(userId, {
     domain: "reading-progress", entityKey: "book-rollback", mutationId,
     localValue: mutation.payload,
-    cloudValue: { chapterId: generateUuid(), chapterNumber: 8, progressPercent: 0.8, paragraphIndex: 3, paragraphOffset: 0, paragraphFingerprint: "cloud", clientMutatedAt: new Date().toISOString() },
+    cloudValue: { bookId: "book-rollback", chapterId: generateUuid(), chapterNumber: 8, progressPercent: 0.8, paragraphIndex: 3, paragraphOffset: 0, paragraphFingerprint: "cloud", clientMutatedAt: new Date().toISOString() },
     serverRevision: 5, blockedAt: new Date().toISOString(),
   });
   const before = {

@@ -21,10 +21,11 @@ interface UseReadingPositionProps {
   chapter?: Chapter;
   chapters?: Chapter[];
   restoringRef: React.MutableRefObject<boolean>;
+  suppressLeaveSaveRef?: React.MutableRefObject<boolean>;
   setProgressPercent: (percent: number) => void;
 }
 
-export function useReadingPosition({ book, chapter, chapters, restoringRef, setProgressPercent }: UseReadingPositionProps) {
+export function useReadingPosition({ book, chapter, chapters, restoringRef, suppressLeaveSaveRef, setProgressPercent }: UseReadingPositionProps) {
   const lastSavedTime = useRef(0);
   const activeRef = useRef(true);
   const displayedChapters = useMemo(() => chapters?.length ? chapters : chapter ? [chapter] : [], [chapter, chapters]);
@@ -74,7 +75,7 @@ export function useReadingPosition({ book, chapter, chapters, restoringRef, setP
       paragraphFingerprint: getParagraphFingerprint(text),
       progressPercent: percent,
       updatedAt: new Date().toISOString()
-    });
+    }, "automatic");
     progressStorage.addHistory({
       bookId: book.id,
       bookTitle: book.title,
@@ -123,6 +124,10 @@ export function useReadingPosition({ book, chapter, chapters, restoringRef, setP
         const target = paragraphs[targetIndex];
         window.scrollTo(0, Math.max(0, getAbsoluteOffsetTop(target) + (target.offsetHeight || 1) * (current.paragraphOffset || 0) - 80));
         setProgressPercent(current.progressPercent);
+      } else if (current?.chapterNumber === restoreChapter && current.progressPercent > 0) {
+        const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        window.scrollTo(0, maxScroll * Math.min(100, current.progressPercent) / 100);
+        setProgressPercent(current.progressPercent);
       } else if (block && restoreChapter !== firstChapter.number) {
         window.scrollTo(0, Math.max(0, getAbsoluteOffsetTop(block) - 80));
       } else {
@@ -152,17 +157,26 @@ export function useReadingPosition({ book, chapter, chapters, restoringRef, setP
   }, [book, displayedChapters.length, rangeKey, saveProgress]);
 
   useEffect(() => {
-    const handleLeave = () => saveProgress(true);
-    const handleVisibility = () => { if (document.visibilityState === "hidden") saveProgress(true); };
+    let savedWhileLeaving = false;
+    const handleLeave = () => {
+      if (savedWhileLeaving || suppressLeaveSaveRef?.current || restoringRef.current) return;
+      saveProgress(true);
+      savedWhileLeaving = true;
+    };
+    const resetLeaveSave = () => { savedWhileLeaving = false; };
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") handleLeave();
+      else resetLeaveSave();
+    };
     window.addEventListener("pagehide", handleLeave, { passive: true });
-    window.addEventListener("beforeunload", handleLeave, { passive: true });
+    window.addEventListener("pageshow", resetLeaveSave, { passive: true });
     document.addEventListener("visibilitychange", handleVisibility, { passive: true });
     return () => {
       window.removeEventListener("pagehide", handleLeave);
-      window.removeEventListener("beforeunload", handleLeave);
+      window.removeEventListener("pageshow", resetLeaveSave);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [saveProgress]);
+  }, [restoringRef, saveProgress, suppressLeaveSaveRef]);
 
   return { forceSave: () => saveProgress(true) };
 }

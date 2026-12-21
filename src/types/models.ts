@@ -24,7 +24,10 @@ export interface Book {
   description: string;
   cover: string;
   status: BookStatus;
+  /** Highest source chapter number. This can be greater than chapterCount for sparse books. */
   totalChapters: number;
+  /** Number of chapters that actually exist. Omitted by legacy/static manifests. */
+  chapterCount?: number;
   tags: string[];
   updatedAt: string;
   hasAudio: boolean;
