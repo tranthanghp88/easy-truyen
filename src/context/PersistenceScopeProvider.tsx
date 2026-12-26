@@ -8,11 +8,12 @@ import { recoverDurableWrites } from "../services/anonymousDataReceipts";
 import { acquireWriteLock } from "../services/syncWriteLock";
 import { currentTabId } from "../services/syncTab";
 import { isReaderDocumentContinuation, isReaderDocumentPath } from "../services/readerDocumentNavigation";
+import { clearLocalRecoveryLocks, getSyncRecoveryInfo } from "../services/syncRecovery";
 
 type ScopeState =
   | { status: "loading" }
   | { status: "ready"; identity: string; warning?: string }
-  | { status: "error"; message: string };
+  | { status: "error"; message: string; detail?: string };
 
 import { recoverInterruptedRestoreJournals } from "../services/anonymousDataBackup";
 import { getMigrationEligibility, recoverMigrationHandoffs } from "../services/anonymousDataMigration";
@@ -72,11 +73,12 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
       lastErrorIdentityRef.current = targetIdentity;
       setScopeState({
         status: "error",
-        message: "Safari không thể hoàn tất việc mở phiên đăng nhập. Dữ liệu trên thiết bị vẫn được giữ nguyên."
+        message: "Safari không thể hoàn tất việc mở phiên đăng nhập. Dữ liệu trên thiết bị vẫn được giữ nguyên.",
+        detail: `Timeout khởi động (8s) · Auth: ${status} · Scope: ${targetIdentity}`,
       });
     }, 8000);
     return () => window.clearTimeout(startupTimeoutId);
-  }, [isScopeLoading, targetIdentity]);
+  }, [isScopeLoading, status, targetIdentity]);
 
   useEffect(() => {
     if (!target) return;
@@ -93,7 +95,8 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
       lastErrorIdentityRef.current = targetIdentity;
       setScopeState({
         status: "error",
-        message: "Safari mất quá nhiều thời gian để mở dữ liệu tài khoản. Vui lòng thử lại; dữ liệu hiện có vẫn được giữ nguyên."
+        message: "Safari mất quá nhiều thời gian để mở dữ liệu tài khoản. Vui lòng thử lại; dữ liệu hiện có vẫn được giữ nguyên.",
+        detail: `Timeout khởi tạo (12s) · Scope: ${targetIdentity}`,
       });
     }, 12000);
     const initialize = async () => {
@@ -156,6 +159,14 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
     } catch (error) {
       console.error("Persistence scope initialization failed:", error);
       window.clearTimeout(initializationTimeoutId);
+      const recoveryInfo = getSyncRecoveryInfo();
+      const rawErrorMessage = error instanceof Error ? error.message : String(error);
+      const detailParts = [
+        `Lỗi: ${rawErrorMessage}`,
+        recoveryInfo ? `Khóa phục hồi: ${recoveryInfo.reason}${recoveryInfo.detectedAt ? ` (${recoveryInfo.detectedAt})` : ""}` : null,
+        `Scope: ${targetIdentity}`,
+      ].filter(Boolean);
+      const diagnosticDetail = detailParts.join(" · ");
       queueMicrotask(() => {
         if (active) {
           if (isReaderDocumentPath(window.location.pathname)) {
@@ -168,7 +179,11 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
             return;
           }
           lastErrorIdentityRef.current = targetIdentity;
-          setScopeState({ status: "error", message: "Không thể chuẩn bị dữ liệu trên thiết bị. Dữ liệu cũ vẫn được giữ nguyên." });
+          setScopeState({
+            status: "error",
+            message: "Không thể chuẩn bị dữ liệu trên thiết bị. Dữ liệu cũ vẫn được giữ nguyên.",
+            detail: diagnosticDetail,
+          });
         }
       });
     }
@@ -181,23 +196,69 @@ export function PersistenceScopeProvider({ children }: { children: ReactNode }) 
   }, [target, targetIdentity, retryNonce]);
 
   if (isScopeLoading) {
-    return <main className="loading-page"><p>Đang tải dữ liệu tài khoản…</p><small>Bản sửa Safari 2</small></main>;
+    return <main className="loading-page"><p>Đang tải dữ liệu tài khoản…</p></main>;
   }
 
   if (scopeState.status === "error") {
+    const enterSafeReadOnlyMode = () => {
+      if (target) setStorageScope(target);
+      setPersistenceMode("recovery");
+      applyTheme("light");
+      lastAttemptedIdentityRef.current = targetIdentity;
+      lastErrorIdentityRef.current = null;
+      setScopeState({
+        status: "ready",
+        identity: targetIdentity,
+        warning: "Đang mở ở chế độ đọc tạm (không lưu tiến độ mới trên thiết bị) để bảo toàn dữ liệu cũ.",
+      });
+    };
+
+    const resetRecoveryAndReload = () => {
+      try {
+        clearLocalRecoveryLocks();
+      } catch (err) {
+        console.error("Failed to clear local recovery locks:", err);
+      }
+      window.location.reload();
+    };
+
     return (
-      <main className="loading-page">
-        <h1>Không thể mở dữ liệu an toàn</h1>
-        <p>{scopeState.message}</p>
-        <button
-          className="primary-button"
-          onClick={() => {
-            lastErrorIdentityRef.current = null;
-            setRetryNonce((n) => n + 1);
-          }}
-        >
-          Thử lại
-        </button>
+      <main className="loading-page" style={{ padding: "32px 20px", textAlign: "center" }}>
+        <div style={{ maxWidth: "460px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "14px", alignItems: "center" }}>
+          <h1>Không thể mở dữ liệu an toàn</h1>
+          <p>{scopeState.message}</p>
+          {scopeState.detail && (
+            <p style={{ fontSize: "12px", fontFamily: "monospace", color: "var(--text-secondary)", wordBreak: "break-word", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "6px", padding: "10px 12px", width: "100%", textAlign: "left" }}>
+              {scopeState.detail}
+            </p>
+          )}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", justifyContent: "center", marginTop: "6px" }}>
+            <button
+              className="primary-button"
+              type="button"
+              onClick={() => {
+                lastErrorIdentityRef.current = null;
+                setRetryNonce((n) => n + 1);
+              }}
+            >
+              Thử lại
+            </button>
+            <button
+              className="ghost-button"
+              type="button"
+              onClick={resetRecoveryAndReload}
+            >
+              Gỡ khóa đồng bộ & tải lại
+            </button>
+            <button
+              className="ghost-button"
+              type="button"
+              onClick={enterSafeReadOnlyMode}
+            >
+              Vào đọc tạm
+            </button>
+          </div>
+        </div>
       </main>
     );
   }

@@ -3,7 +3,6 @@ import { LibraryPage } from "./pages/LibraryPage";
 import { BookDetailPage } from "./pages/BookDetailPage";
 import { ReaderPage } from "./pages/ReaderPage";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { SpeechReaderProvider } from "./components/SpeechReaderProvider";
 import { AuthProvider } from "./auth/AuthProvider";
 import { SignInPage } from "./pages/SignInPage";
 import { SignUpPage } from "./pages/SignUpPage";
@@ -29,9 +28,8 @@ export default function App() {
         <AnonymousDataMigrationProvider>
           <PersistenceScopeProvider>
             <SyncProvider>
-              <SpeechReaderProvider>
-                {import.meta.env.DEV && import.meta.env.VITE_DATA_MIGRATION_TOOLS === "true" && <LocalDataMigrationDialog />}
-                <Routes>
+              {import.meta.env.DEV && import.meta.env.VITE_DATA_MIGRATION_TOOLS === "true" && <LocalDataMigrationDialog />}
+              <Routes>
             <Route path="/" element={<LibraryPage />} />
             <Route path="/library" element={<Navigate to="/" replace />} />
             <Route path="/truyen/:bookSlug" element={<BookDetailPage />} />
@@ -58,9 +56,8 @@ export default function App() {
             {import.meta.env.DEV && (
               <Route path="/test-crash" element={<CrashTrigger />} />
             )}
-            <Route path="*" element={<main className="loading-page"><h1>Không tìm thấy trang</h1><a href="/">Về thư viện</a></main>} />
-          </Routes>
-              </SpeechReaderProvider>
+              <Route path="*" element={<main className="loading-page"><h1>Không tìm thấy trang</h1><a href="/">Về thư viện</a></main>} />
+            </Routes>
             </SyncProvider>
           </PersistenceScopeProvider>
         </AnonymousDataMigrationProvider>

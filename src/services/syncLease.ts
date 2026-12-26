@@ -2,8 +2,12 @@ import { buildProcessingLeaseKey } from "./storageScope";
 import type { SyncLease } from "./syncTypes";
 import { generateUuid } from "./syncDevice";
 
-const HEARTBEAT_INTERVAL_MS = 5000;
+const HEARTBEAT_INTERVAL_MS = 8000;
 const LEASE_DURATION_MS = 20000;
+
+function isDocumentHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
 
 export class SyncLeaseManager {
   private tabId: string;
@@ -63,7 +67,9 @@ export class SyncLeaseManager {
       if (readBack.ownerTabId === this.tabId && readBack.leaseToken === leaseToken) {
         this.active = true;
         this.leaseToken = leaseToken;
-        this.startHeartbeat();
+        if (!isDocumentHidden()) {
+          this.startHeartbeat();
+        }
         this.registerEvents();
         return true;
       }
@@ -200,9 +206,15 @@ export class SyncLeaseManager {
 
   private handleVisibilityChange(): void {
     if (!this.active) return;
-    if (typeof document !== "undefined" && document.visibilityState === "visible") {
-      // Tab returned to foreground - verify lease immediately
-      this.hasLease();
+    if (isDocumentHidden()) {
+      // Stop periodic localStorage writes while screen is locked or tab is hidden to save mobile battery.
+      this.stopHeartbeat();
+      return;
+    }
+    // Tab returned to foreground - verify/renew lease immediately and resume heartbeat.
+    this.sendHeartbeat();
+    if (this.active) {
+      this.startHeartbeat();
     }
   }
 }

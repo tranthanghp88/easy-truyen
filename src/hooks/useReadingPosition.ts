@@ -16,6 +16,22 @@ export function getAbsoluteOffsetTop(el: HTMLElement): number {
   return top;
 }
 
+function findLastIndexAtOrBefore(elements: HTMLElement[], readingLine: number): number {
+  let low = 0;
+  let high = elements.length - 1;
+  let best = 0;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (getAbsoluteOffsetTop(elements[mid]) <= readingLine) {
+      best = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return best;
+}
+
 interface UseReadingPositionProps {
   book?: Book;
   chapter?: Chapter;
@@ -27,6 +43,7 @@ interface UseReadingPositionProps {
 
 export function useReadingPosition({ book, chapter, chapters, restoringRef, suppressLeaveSaveRef, setProgressPercent }: UseReadingPositionProps) {
   const lastSavedTime = useRef(0);
+  const lastSavedSnapshotRef = useRef<{ chapterNumber: number; paragraphIndex: number; roundedPercent: number } | null>(null);
   const activeRef = useRef(true);
   const displayedChapters = useMemo(() => chapters?.length ? chapters : chapter ? [chapter] : [], [chapter, chapters]);
   const rangeKey = displayedChapters.map(item => item.number).join(",");
@@ -40,33 +57,39 @@ export function useReadingPosition({ book, chapter, chapters, restoringRef, supp
     if (blocks.length === 0) return;
     const scrollY = window.scrollY;
     const readingLine = scrollY + 80;
-    let activeBlock = blocks[0];
-    for (const block of blocks) {
-      if (getAbsoluteOffsetTop(block) <= readingLine) activeBlock = block;
-      else break;
-    }
+    const activeBlock = blocks[findLastIndexAtOrBefore(blocks, readingLine)];
 
     const activeNumber = Number(activeBlock.dataset.readerChapter);
     const activeChapter = displayedChapters.find(item => item.number === activeNumber) ?? displayedChapters[0];
     const paragraphs = Array.from(activeBlock.querySelectorAll<HTMLElement>(".story-text [data-paragraph-index]"));
     if (paragraphs.length === 0) return;
 
-    let activeIndex = 0;
-    let activeOffset = 0;
-    for (let index = 0; index < paragraphs.length; index++) {
-      const paragraph = paragraphs[index];
-      const top = getAbsoluteOffsetTop(paragraph);
-      const height = paragraph.offsetHeight || 1;
-      if (top <= readingLine) {
-        activeIndex = index;
-        activeOffset = Math.min(1, Math.max(0, (readingLine - top) / height));
-      } else break;
-    }
+    const activeIndex = findLastIndexAtOrBefore(paragraphs, readingLine);
+    const activeParagraph = paragraphs[activeIndex];
+    const activeTop = getAbsoluteOffsetTop(activeParagraph);
+    const activeHeight = activeParagraph.offsetHeight || 1;
+    const activeOffset = activeTop <= readingLine
+      ? Math.min(1, Math.max(0, (readingLine - activeTop) / activeHeight))
+      : 0;
 
     const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
     const percent = maxScroll > 0 ? Math.min(100, Math.max(0, scrollY / maxScroll * 100)) : 0;
-    const text = paragraphs[activeIndex].innerText || paragraphs[activeIndex].textContent || "";
+    const roundedPercent = Math.round(percent);
     setProgressPercent(percent);
+
+    const prevSnapshot = lastSavedSnapshotRef.current;
+    if (
+      !force &&
+      prevSnapshot &&
+      prevSnapshot.chapterNumber === activeChapter.number &&
+      prevSnapshot.paragraphIndex === activeIndex &&
+      prevSnapshot.roundedPercent === roundedPercent
+    ) {
+      lastSavedTime.current = now;
+      return;
+    }
+
+    const text = activeParagraph.innerText || activeParagraph.textContent || "";
     progressStorage.saveReading({
       bookId: book.id,
       chapterNumber: activeChapter.number,
@@ -85,6 +108,7 @@ export function useReadingPosition({ book, chapter, chapters, restoringRef, supp
       progressPercent: percent
     });
     progressStorage.saveChapterStatus(book.id, activeChapter.number, percent >= 90 && activeChapter === displayedChapters.at(-1) ? "completed" : "reading");
+    lastSavedSnapshotRef.current = { chapterNumber: activeChapter.number, paragraphIndex: activeIndex, roundedPercent };
     lastSavedTime.current = now;
   }, [book, displayedChapters, restoringRef, setProgressPercent]);
 
@@ -92,6 +116,7 @@ export function useReadingPosition({ book, chapter, chapters, restoringRef, supp
     if (!book || displayedChapters.length === 0) return;
     activeRef.current = true;
     restoringRef.current = true;
+    lastSavedSnapshotRef.current = null;
     const firstChapter = displayedChapters[0];
     progressStorage.saveChapterStatus(book.id, firstChapter.number, "reading");
     const saved = progressStorage.getReading(book.id);
@@ -146,15 +171,38 @@ export function useReadingPosition({ book, chapter, chapters, restoringRef, supp
 
   useEffect(() => {
     if (!book || displayedChapters.length === 0) return;
-    let queued = false;
+    let rafId: number | null = null;
+    let trailingTimerId: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSave = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        saveProgress(false);
+      });
+    };
     const onScroll = () => {
-      if (queued) return;
-      queued = true;
-      requestAnimationFrame(() => { queued = false; saveProgress(false); });
+      if (restoringRef.current) return;
+      const elapsed = Date.now() - lastSavedTime.current;
+      if (elapsed >= 2000) {
+        if (trailingTimerId !== null) {
+          clearTimeout(trailingTimerId);
+          trailingTimerId = null;
+        }
+        scheduleSave();
+      } else if (trailingTimerId === null) {
+        trailingTimerId = setTimeout(() => {
+          trailingTimerId = null;
+          scheduleSave();
+        }, 2000 - elapsed);
+      }
     };
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, [book, displayedChapters.length, rangeKey, saveProgress]);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (trailingTimerId !== null) clearTimeout(trailingTimerId);
+    };
+  }, [book, displayedChapters.length, rangeKey, restoringRef, saveProgress]);
 
   useEffect(() => {
     let savedWhileLeaving = false;

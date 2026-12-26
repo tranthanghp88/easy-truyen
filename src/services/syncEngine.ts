@@ -10,6 +10,12 @@ import { SyncTransportError } from "./supabaseSyncTransport";
 import { SyncPullCoordinator } from "./syncPullCoordinator";
 import { getMigrationEligibility } from "./anonymousDataMigration";
 
+const IDLE_PULL_INTERVAL_MS = 60000;
+
+function isDocumentHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
 interface SyncEngineDependencies {
   userId: string;
   tabId: string;
@@ -267,7 +273,8 @@ export class SyncEngine {
     });
 
     if (filtered.length === 0) {
-      if (this.transport && typeof this.transport.getSnapshotCutoff === "function") {
+      const hidden = isDocumentHidden();
+      if (!hidden && this.transport && typeof this.transport.getSnapshotCutoff === "function") {
         const leaseToken = this.lease.getCurrentToken();
         const authGen = getAuthGeneration();
         if (leaseToken) {
@@ -331,7 +338,9 @@ export class SyncEngine {
       } else {
         this.updateStatus("idle");
       }
-      this.scheduleNextLoop(30000);
+      if (!hidden) {
+        this.scheduleNextLoop(IDLE_PULL_INTERVAL_MS);
+      }
       return;
     }
 

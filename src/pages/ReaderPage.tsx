@@ -10,8 +10,13 @@ import { prepareReaderDocumentNavigation } from "../services/readerDocumentNavig
 import { applyTheme } from "../themes/registry";
 import type { ReaderSettings } from "../types/models";
 
-export function isIphoneSafari(userAgent: string): boolean {
-  return /iP(?:hone|ad|od)/.test(userAgent) && /Safari/.test(userAgent) && !/(?:CriOS|FxiOS|EdgiOS|OPiOS)/.test(userAgent);
+export function isIphoneSafari(userAgent: string, maxTouchPoints = 0): boolean {
+  const isSafariEngine =
+    /Safari/.test(userAgent) &&
+    !/(?:CriOS|FxiOS|EdgiOS|OPiOS|Chrome|Chromium|Android)/.test(userAgent);
+  if (!isSafariEngine) return false;
+  if (/iP(?:hone|ad|od)/.test(userAgent)) return true;
+  return /Macintosh/.test(userAgent) && maxTouchPoints > 1;
 }
 
 export function ReaderPage() {
@@ -43,7 +48,7 @@ export function ReaderPage() {
   const go = useCallback(async (nextNumber: number) => {
     if (!book || isRangeNavigating || isNaN(nextNumber) || nextNumber <= 0 || nextNumber > book.totalChapters) return;
     const path = `/truyen/${book.slug}/chuong-${nextNumber}`;
-    if (isIphoneSafari(navigator.userAgent)) {
+    if (isIphoneSafari(navigator.userAgent, navigator.maxTouchPoints)) {
       setIsRangeNavigating(true);
       setRangeNavigationError(null);
       try {

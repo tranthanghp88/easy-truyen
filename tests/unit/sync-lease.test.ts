@@ -126,3 +126,41 @@ for (const eventName of ["pagehide", "beforeunload"] as const) {
     assert.strictEqual(manager.hasLease(), false);
   });
 }
+
+test("Lease - pauses heartbeat when document is hidden and renews immediately when visible", async (t) => {
+  localStorage.clear();
+  setStorageScope({ kind: "user", userId: "user_123" });
+
+  const previousWindow = global.window;
+  const previousDocument = global.document;
+  const winEvents = new EventTarget();
+  const docEvents = new EventTarget() as EventTarget & { visibilityState: string };
+  docEvents.visibilityState = "visible";
+
+  global.window = winEvents as unknown as Window & typeof globalThis;
+  global.document = docEvents as unknown as Document;
+
+  const manager = new SyncLeaseManager("user_123", "tab-visibility");
+  t.after(() => {
+    manager.release();
+    global.window = previousWindow;
+    global.document = previousDocument;
+  });
+
+  assert.strictEqual(await manager.acquire(), true);
+  assert.notStrictEqual((manager as unknown as { heartbeatTimer: unknown }).heartbeatTimer, null);
+
+  docEvents.visibilityState = "hidden";
+  docEvents.dispatchEvent(new Event("visibilitychange"));
+  assert.strictEqual((manager as unknown as { heartbeatTimer: unknown }).heartbeatTimer, null);
+
+  const leaseKey = "novel-reader:user:user_123:sync-lease:v1";
+  const beforeVisible = JSON.parse(localStorage.getItem(leaseKey) || "{}") as { heartbeatAt: string };
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  docEvents.visibilityState = "visible";
+  docEvents.dispatchEvent(new Event("visibilitychange"));
+  assert.notStrictEqual((manager as unknown as { heartbeatTimer: unknown }).heartbeatTimer, null);
+  const afterVisible = JSON.parse(localStorage.getItem(leaseKey) || "{}") as { heartbeatAt: string };
+  assert.ok(Date.parse(afterVisible.heartbeatAt) >= Date.parse(beforeVisible.heartbeatAt));
+});

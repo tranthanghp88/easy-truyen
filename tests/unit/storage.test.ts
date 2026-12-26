@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { progressStorage, migrateProgressV1ToV2, migrateTheme } from "../../src/services/storage.ts";
+import { clearLocalRecoveryLocks, getSyncRecoveryInfo, isSyncRecoveryActive, markSyncRecovery } from "../../src/services/syncRecovery.ts";
 
 const storageMap = new Map<string, string>();
 const mockLocalStorage = {
+  get length() { return storageMap.size; },
+  key: (index: number) => Array.from(storageMap.keys())[index] ?? null,
   getItem: (key: string) => storageMap.get(key) || null,
   setItem: (key: string, val: string) => { storageMap.set(key, val); },
   removeItem: (key: string) => { storageMap.delete(key); },
@@ -239,6 +242,28 @@ test("Reader chapter count defaults legacy settings and validates custom ranges"
     chaptersPerPage: 51
   }));
   assert.equal(progressStorage.getSettings().chaptersPerPage, 1);
+});
+
+test("clearLocalRecoveryLocks removes stuck recovery/sync lock metadata while preserving user data", () => {
+  mockLocalStorage.clear();
+  markSyncRecovery("durable-journal-recovery-failed");
+  assert.equal(isSyncRecoveryActive(), true);
+  assert.equal(getSyncRecoveryInfo()?.reason, "durable-journal-recovery-failed");
+
+  mockLocalStorage.setItem("novel-reader:scope-migration:v1", JSON.stringify({ status: "failed" }));
+  mockLocalStorage.setItem("novel-reader:durable-writes:u1:j1", JSON.stringify({ stage: "writing" }));
+  mockLocalStorage.setItem("novel-reader:user:u1:sync-outbox:v1", JSON.stringify({ items: [] }));
+  mockLocalStorage.setItem("novel-reader:user:u1:reading-progress:v2", JSON.stringify({ stars: { chapterNumber: 5 } }));
+  mockLocalStorage.setItem("sb-cveyohngledwkwxnqwvp-auth-token", "{\"access_token\":\"keep\"}");
+
+  clearLocalRecoveryLocks();
+
+  assert.equal(isSyncRecoveryActive(), false);
+  assert.equal(mockLocalStorage.getItem("novel-reader:scope-migration:v1"), null);
+  assert.equal(mockLocalStorage.getItem("novel-reader:durable-writes:u1:j1"), null);
+  assert.equal(mockLocalStorage.getItem("novel-reader:user:u1:sync-outbox:v1"), null);
+  assert.equal(mockLocalStorage.getItem("novel-reader:user:u1:reading-progress:v2"), JSON.stringify({ stars: { chapterNumber: 5 } }));
+  assert.equal(mockLocalStorage.getItem("sb-cveyohngledwkwxnqwvp-auth-token"), "{\"access_token\":\"keep\"}");
 });
 test("Device speech progress is stored independently by paragraph", () => {
   mockLocalStorage.clear();

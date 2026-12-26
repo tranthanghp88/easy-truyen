@@ -166,6 +166,9 @@ export function SyncProvider({ children, testTransport }: SyncProviderProps) {
       });
 
       const onOnline = () => engine.triggerOnline();
+      const onVisibilityChange = () => {
+        if (document.visibilityState === "visible") engine.triggerOnline();
+      };
       const onLocalChange = (event: Event) => {
         const detail = (event as CustomEvent<{ userId?: string; mutationId?: string }>).detail;
         if (detail?.userId !== userId) return;
@@ -181,6 +184,7 @@ export function SyncProvider({ children, testTransport }: SyncProviderProps) {
       };
 
       window.addEventListener("online", onOnline);
+      document.addEventListener("visibilitychange", onVisibilityChange);
       window.addEventListener("sync-outbox-changed", onLocalChange);
       window.addEventListener("sync-conflict-changed", onConflictChange);
 
@@ -189,6 +193,7 @@ export function SyncProvider({ children, testTransport }: SyncProviderProps) {
 
       cleanup = () => {
         window.removeEventListener("online", onOnline);
+        document.removeEventListener("visibilitychange", onVisibilityChange);
         window.removeEventListener("sync-outbox-changed", onLocalChange);
         window.removeEventListener("sync-conflict-changed", onConflictChange);
         unsubscribe();
